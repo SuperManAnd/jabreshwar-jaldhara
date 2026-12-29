@@ -1,0 +1,77 @@
+// Combining the records of several devices. Pure functions, tested in Node.
+// Every record carries `upd` (last change) and `dev` (the device that changed it); the newest version of an id wins.
+// A device only ever writes its own files ("parts"), so no device can overwrite another one's entries.
+import { APP, STORES, validRecords, validSettings } from './ledger.js';
+
+export const SHARED = ['users', 'prices', 'pricesAt', 'recovery']; // settings every device shares; the rest belong to one device
+export const empty = () => ({...Object.fromEntries(STORES.map(s => [s, []])), settings: {}});
+
+const when = r => r.upd ?? r.at ?? '';
+export const newer = (a, b) => !b || when(a) > when(b) || (when(a) === when(b) && (a.dev ?? '') > (b.dev ?? ''));
+// An edit must beat the version it replaces even if this device's clock is behind.
+export const stamp = (prev, now = new Date().toISOString()) => prev && prev >= now ? new Date(Date.parse(prev) + 1).toISOString() : now;
+
+export function pick(records){
+  const best = new Map();
+  for (const r of records) if (newer(r, best.get(r.id))) best.set(r.id, r);
+  return [...best.values()];
+}
+const offTime = u => u.offAt ?? (u.off ? u.upd ?? '' : undefined); // a block without its own time counts from the change that set it
+export function mergeSettings(a, b){
+  const all = [...(a.users ?? []), ...(b.users ?? [])], out = {...a};
+  // Block / Allow again has its own time: a password changed on a phone that had not heard of the block must not lift it.
+  const users = pick(all).map(u => { const o = all.filter(x => x.id === u.id && offTime(x) !== undefined)
+    .reduce((m, x) => !m || offTime(x) > offTime(m) || (offTime(x) === offTime(m) && x.off) ? x : m, null); return o ? {...u, off: o.off, offAt: offTime(o) || undefined} : u; }); // a tie stays blocked
+  if (users.length) out.users = users;
+  if (b.prices && (!a.prices || (b.pricesAt ?? '') > (a.pricesAt ?? ''))) { out.prices = b.prices; out.pricesAt = b.pricesAt ?? ''; }
+  if (!a.recovery && b.recovery) out.recovery = b.recovery;
+  return out;
+}
+export function mergeDb(raw, parts){
+  const out = Object.fromEntries(STORES.map(s => [s, pick([...raw[s], ...parts.flatMap(p => p.data[s] ?? [])])]));
+  return {...out, settings: parts.reduce((a, p) => p.data.settings ? mergeSettings(a, p.data.settings) : a, raw.settings)};
+}
+
+// ---- what this device writes: one part per month it changed something in, and one for the shared settings ----
+export function partsOf(raw, dev){
+  const parts = {settings: {settings: Object.fromEntries(SHARED.filter(k => raw.settings[k] !== undefined).map(k => [k, raw.settings[k]]))}};
+  for (const s of STORES) for (const r of raw[s]) if (r.dev === dev) ((parts[r.upd.slice(0, 7)] ??= {})[s] ??= []).push(r);
+  return parts;
+}
+export function signature(data){
+  if (data.settings) return JSON.stringify([(data.settings.users ?? []).map(u => u.id + (u.upd ?? '') + (u.offAt ?? '')).sort(), data.settings.pricesAt ?? '', !!data.settings.recovery]);
+  const all = STORES.flatMap(s => data[s] ?? []);
+  return all.length + '|' + all.reduce((m, r) => r.upd > m ? r.upd : m, '');
+}
+export const makePart = (reg, dev, part, data) => ({app: APP, kind: 'part', version: 1, reg, dev, part, data});
+export const validPart = (f, reg) => !!f && f.app === APP && f.kind === 'part' && f.version === 1 && f.reg === reg
+  && f.data !== null && typeof f.data === 'object' && validRecords(f.data) && (f.data.settings === undefined || validSettings(f.data.settings));
+
+// Records no file in Drive has yet although another device (or an older version of the app) made them,
+// e.g. after restoring the backup of a broken phone: this device takes over writing them.
+export function unshared(raw, parts, dev){
+  const out = {}, now = new Date().toISOString();
+  for (const s of STORES) {
+    const there = new Map(pick(parts.flatMap(p => p.data[s] ?? [])).map(r => [r.id, r]));
+    const mine = raw[s].filter(r => (r.dev !== dev || !r.upd) && newer(r, there.get(r.id))).map(r => ({...r, dev, upd: r.upd ?? r.at ?? now}));
+    if (mine.length) out[s] = mine;
+  }
+  return out;
+}
+
+// ---- one mobile = one customer, also when two phones added the same person while offline ----
+const older = (a, b) => (a.at ?? '') < (b.at ?? '') || ((a.at ?? '') === (b.at ?? '') && a.id < b.id) ? -1 : 1;
+export function duplicates(raw){
+  const first = new Map(), out = [];
+  for (const c of raw.customers.filter(c => !c.joined).sort(older)) first.has(c.mobile) ? out.push({...c, joined: first.get(c.mobile)}) : first.set(c.mobile, c.id);
+  return out;
+}
+// What the screens work with: joined customers replaced by the one they were joined to.
+export function view(raw){
+  const byId = new Map(raw.customers.map(c => [c.id, c])), aka = new Map();
+  const real = id => { const been = new Set(); let c = byId.get(id); while (c?.joined && byId.has(c.joined)) { if (been.has(c.id)) return [...been].sort()[0]; been.add(c.id); c = byId.get(c.joined); } return c?.id; }; // our joins always end at the earliest customer; a damaged file could join in a circle
+  const fix = list => list.flatMap(r => { if (!r.customerId) return [r]; const id = real(r.customerId); return !id ? [] : id === r.customerId ? [r] : [{...r, customerId: id}]; });
+  for (const c of raw.customers) { const id = real(c.id), name = byId.get(id).name; if (id !== c.id && c.name !== name) aka.set(id, [...(aka.get(id) ?? []), c.name]); }
+  return {...raw, customers: raw.customers.filter(c => real(c.id) === c.id), places: fix(raw.places), entries: fix(raw.entries), stock: fix(raw.stock), bookings: fix(raw.bookings),
+    alias: id => real(id) ?? id, aka};
+}

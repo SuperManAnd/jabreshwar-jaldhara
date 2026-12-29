@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jabreshwar Jaldhara register</title>
+<meta name="description" content="Offline jug and money register for Jabreshwar Jaldhara, Khambhat">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b5d8f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s7 7.5 7 12a7 7 0 01-14 0c0-4.5 7-12 7-12z"/></svg>
+  <span><b id="shop">Jabreshwar Jaldhara</b><span class="date" id="date"></span></span>
+  <button class="lang" id="lang" role="switch" aria-checked="false" aria-label="ગુજરાતી / Gujarati">
+    <span class="l-en">English</span><span class="knob" aria-hidden="true"></span><span class="l-gu" lang="gu">ગુજરાતી</span>
+  </button>
+</header>
+<div class="layout">
+  <nav class="bar" aria-label="Main" id="nav"></nav>
+  <main id="main" tabindex="-1"><noscript>This register needs JavaScript.</noscript></main>
+</div>
+<div id="toast" class="toast hide" role="status"></div>
+<dialog id="dlg"></dialog>
+<div id="print"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
