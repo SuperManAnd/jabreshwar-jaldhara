@@ -161,6 +161,8 @@ nav.bar:empty{display:none}
 header.top>span{min-width:0;flex:1}
 header.top b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:440px){.lang .l-en{display:none}.lang{gap:6px;padding:6px 8px}}
+.upd{display:block;width:100%;min-height:48px;border:0;background:#ffe08a;color:#3d2c00;font:inherit;font-weight:700;cursor:pointer}
+.upd.hide{display:none}
 .okline .grow{flex:1;min-width:0}
 .gbox{background:var(--brand);color:#fff;border-radius:10px}
 .gbox .okline{margin:0}

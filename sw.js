@@ -1,7 +1,8 @@
 // Offline: every file of the app is cached together at install and always served from that cache,
 // so a device never runs a mix of old and new files.
-// RELEASE: change VERSION whenever any file changes. Devices then fetch the whole new set and switch on the next opening.
-const VERSION = 'jj-2026-12-29e';
+// RELEASE: change VERSION here and in js/config.js whenever any file changes. Devices then fetch the whole new set,
+// show "Update ready", and switch when that is tapped or at the next opening.
+const VERSION = 'jj-1.1';
 const FILES = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
   'js/app.js', 'js/state.js', 'js/ledger.js', 'js/store.js', 'js/merge.js', 'js/cloud.js', 'js/config.js', 'js/backup.js', 'js/auth.js', 'js/i18n.js', 'js/ui.js', 'js/flow.js', 'js/screens.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];

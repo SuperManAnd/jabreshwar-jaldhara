@@ -2,6 +2,7 @@
 import * as L from './ledger.js';
 import * as backup from './backup.js';
 import * as cloud from './cloud.js';
+import { VERSION } from './config.js';
 import { stamp } from './merge.js';
 import { app, S, A, IN, go, redraw, uid, commit, setSetting, saveUser, isOwner, drivers } from './state.js';
 import { t, lang, pname, itemsText, rs, fmtDay, fmtWhen, fmtTime } from './i18n.js';
@@ -258,6 +259,7 @@ S.settings = () => {
     <li><div class="row"><span>${t('Jugs the shop owns', 'દુકાનના કુલ જગ')}<span class="sub">${cnt.atShop} ${t('at shop', 'દુકાનમાં')} · ${cnt.out} ${t('out', 'બહાર')}</span></span><span class="pills"><b style="font-size:20px">${cnt.owned}</b>${owner ? `<button class="btn sm" data-a="stock" data-v="1">+ ${t('Add', 'ઉમેરો')}</button><button class="btn sm" data-a="stock" data-v="-1">− ${t('Remove', 'ઓછા')}</button>` : ''}</span></div></li>
     ${owner ? `<li><button class="row" data-a="opening">${two(t('Opening balance for a customer', 'ગ્રાહકનો શરૂઆતનો હિસાબ'), t('Jugs and money already out before using this app', 'એપ પહેલાં બહાર ગયેલા જગ અને બાકી પૈસા'))}<span class="pill jug">+</span></button></li>` : ''}
     <li><div class="row">${t('Language', 'ભાષા')}<span>${t('Use the switch at the top', 'ઉપરનું બટન વાપરો')}</span></div></li>
+    <li><div class="row">${t('App version', 'એપનું વર્ઝન')}<b>${VERSION}</b></div></li>
     <li><button class="row" data-a="signOut"><span>${ic('lock', sm)} ${t('Sign out', 'બહાર નીકળો')} · ${esc(app.user.name)}</span><span>›</span></button></li></ul></section>`;
 };
 

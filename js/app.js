@@ -19,6 +19,7 @@ function chrome(){
   sw.setAttribute('aria-checked', lang() === 'gu');
   sw.querySelector('.l-en').className = 'l-en ' + (lang() === 'en' ? 'on' : 'off');
   sw.querySelector('.l-gu').className = 'l-gu ' + (lang() === 'gu' ? 'on' : 'off');
+  document.getElementById('upd').textContent = t('Update ready. Tap here.', 'નવું વર્ઝન તૈયાર છે. અહીં દબાવો.');
   document.getElementById('nav').innerHTML = app.user ? NAV.map(([k, i, e, g]) => `<button data-go="${k}">${ic(i)}<span>${t(e, g)}</span></button>`).join('') : '';
 }
 
@@ -119,6 +120,22 @@ function tick(){
   }
 }
 
+// ---------- a new version of the app ----------
+// sw.js fetches a new version by itself, but this window runs the old one until it is loaded again.
+let swReg, checkedAt = 0;
+function watchUpdates(){
+  const sw = navigator.serviceWorker;
+  let had = !!sw?.controller; // the very first install is not an update
+  sw?.addEventListener('controllerchange', () => { if (had) document.getElementById('upd').classList.remove('hide'); had = true; });
+  sw?.register('sw.js').then(r => { swReg = r; checkedAt = Date.now(); }).catch(() => {});
+}
+// An installed window can stay open for days, and the browser only looks for a new version when the app is opened.
+function checkUpdate(){
+  if (!swReg || !navigator.onLine || Date.now() - checkedAt < 3600e3) return;
+  checkedAt = Date.now(); swReg.update().catch(() => {});
+}
+A.update = () => app.screen === 'flow' ? toast(t('Finish or cancel this entry first.', 'પહેલાં આ એન્ટ્રી પૂરી કરો કે રદ કરો.')) : location.reload();
+
 document.addEventListener('click', e => {
   const b = e.target.closest('button, [data-go]');
   if (!b) return;
@@ -134,7 +151,7 @@ document.addEventListener('keydown', e => { // Enter in a sign-in field presses 
 });
 
 (async function boot(){
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  watchUpdates();
   chrome();
   try { await reload(); }
   catch { document.getElementById('main').innerHTML = `<p class="err">${t('This browser cannot store data here (private window?). Open the installed app instead.', 'આ બ્રાઉઝર અહીં ડેટા સાચવી શકતું નથી (પ્રાઇવેટ વિન્ડો?). ઇન્સ્ટોલ કરેલી એપ ખોલો.')}</p>`; return; }
@@ -148,4 +165,5 @@ document.addEventListener('keydown', e => { // Enter in a sign-in field presses 
   if (!app.user) return go('login');
   start(); tick();
 })();
-setInterval(tick, 30000);
+setInterval(() => { tick(); checkUpdate(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
