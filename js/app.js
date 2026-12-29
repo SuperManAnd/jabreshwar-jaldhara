@@ -2,7 +2,7 @@
 import * as backup from './backup.js';
 import * as cloud from './cloud.js';
 import { DEFAULT_PRICES, dayKey } from './ledger.js';
-import { app, S, A, IN, go, redraw, reload, refresh, uid, commit, setSetting, saveUser, chan } from './state.js';
+import { app, S, A, IN, go, redraw, reload, refresh, uid, commit, setSetting, saveUser, chan, isOwner, remember, remembered } from './state.js';
 import { t, lang, setLang, fmtLong, fmtWhen, itemsText } from './i18n.js';
 import { ic, esc, toast } from './ui.js';
 import { hashPassword, verify, recoveryCode } from './auth.js';
@@ -27,13 +27,13 @@ function chrome(){
 const field = (id, label, type = 'text', extra = '') => `<label for="${id}">${label}</label><input id="${id}" type="${type}" autocomplete="off" ${extra}>`;
 const val = id => document.getElementById(id).value;
 const ferr = m => { document.getElementById('ferr').textContent = m; };
-S.welcome = () => { cloud.prepare().catch(() => {}); return `<div class="center card"><h1>${t('Welcome to Jabreshwar Jaldhara', 'જબરેશ્વર જળધારામાં સ્વાગત છે')}</h1>
+S.welcome = () => `<div class="center card"><h1>${t('Welcome to Jabreshwar Jaldhara', 'જબરેશ્વર જળધારામાં સ્વાગત છે')}</h1>
   <p class="hint">${t('Is the shop already using this app?', 'દુકાનમાં આ એપ પહેલેથી વપરાય છે?')}</p>
   <button class="btn pri wide" data-a="join">${ic('cloud')} ${t("Yes, open the shop's register", 'હા, દુકાનનું રજિસ્ટર ખોલો')}</button>
-  <p class="hint" style="margin:6px 0 16px">${t("For another PC or phone of the owner. Sign in with the shop's Google account.", 'માલિકના બીજા PC કે ફોન માટે. દુકાનના Google એકાઉન્ટથી લોગિન કરો.')}</p>
+  <p class="hint" style="margin:6px 0 16px">${t("Choose the same Google account the shop already uses.", 'દુકાન જે Google એકાઉન્ટ વાપરે છે તે જ પસંદ કરો.')}</p>
   <button class="btn wide" data-go="setup">${t('No, start a new register', 'ના, નવું રજિસ્ટર શરૂ કરો')}</button>
   <p class="hint" style="margin:6px 0 0">${t('Only once, for the owner.', 'ફક્ત એક જ વાર, માલિક માટે.')}</p>
-  <div class="ferr" id="ferr" role="alert"></div></div>`; };
+  <div class="ferr" id="ferr" role="alert"></div></div>`;
 S.setup = () => `<div class="center card form"><h1>${t('Welcome to Jabreshwar Jaldhara', 'જબરેશ્વર જળધારામાં સ્વાગત છે')}</h1>
   <p class="hint">${t('First time on this device. Create the owner\'s sign-in and say how many jugs the shop owns.', 'આ ડિવાઇસ પર પહેલી વાર. માલિકનું લોગિન બનાવો અને દુકાનના કુલ જગ લખો.')}</p>
   ${field('s-name', t('Owner\'s name', 'માલિકનું નામ'))}${field('s-id', t('User ID', 'યુઝર ID'))}
@@ -45,6 +45,7 @@ S.code = code => `<div class="center card"><h1>${t('Write this code in the paper
   <div class="code">${esc(code)}</div><button class="btn pri wide" data-a="codeDone">${t('I have written it down', 'મેં લખી લીધો')}</button></div>`;
 S.login = () => `<div class="center card form"><h1>${ic('lock')} ${t('Sign in', 'લોગિન')}</h1>
   ${field('l-id', t('User ID', 'યુઝર ID'))}${field('l-pw', t('Password', 'પાસવર્ડ'), 'password')}
+  <label class="check"><input type="checkbox" id="l-stay"><span>${t('Stay signed in', 'લોગિન ચાલુ રાખો')}<span class="sub">${t('Only on your own phone or computer', 'ફક્ત તમારા પોતાના ફોન કે કમ્પ્યુટર પર')}</span></span></label>
   <div class="ferr" id="ferr" role="alert"></div><div class="actions"><button class="btn pri" data-a="login">${t('Sign in', 'લોગિન')}</button></div>
   <p><button class="price-btn" data-go="forgot">${t('Forgot the owner\'s password?', 'માલિકનો પાસવર્ડ ભૂલી ગયા?')}</button></p></div>`;
 S.forgot = () => `<div class="center card form"><h1>${t('Set a new owner password', 'માલિકનો નવો પાસવર્ડ')}</h1>
@@ -64,7 +65,7 @@ Object.assign(A, {
     await setSetting('recovery', await hashPassword(code));
     await setSetting('prices', DEFAULT_PRICES); await setSetting('pricesAt', new Date().toISOString());
     const user = await saveUser({id, name, role: 'owner', ...(await hashPassword(pw))});
-    app.user = user; remember(id);
+    remember(user);
     if (Number(jugs)) await commit('stock', {id: uid(), delta: Number(jugs), reason: t('Opening count', 'શરૂઆતની ગણતરી')});
     app.persisted = await backup.persist();
     go('code', code);
@@ -79,7 +80,7 @@ Object.assign(A, {
     const id = val('l-id').trim().toLowerCase(), u = app.db.settings.users.find(x => x.role !== 'driver' && x.id.toLowerCase() === id);
     if (!u || !await verify(val('l-pw'), u)) return ferr(t('User ID or password is wrong.', 'યુઝર ID કે પાસવર્ડ ખોટો છે.'));
     if (u.off) return ferr(t('This user is blocked. Ask the owner.', 'આ યુઝર બંધ છે. માલિકને પૂછો.'));
-    app.user = u; remember(u.id); start();
+    remember(u, document.getElementById('l-stay').checked); start();
   },
   reset: async () => {
     const pw = val('f-pw');
@@ -91,11 +92,6 @@ Object.assign(A, {
   },
 });
 
-const remember = id => sessionStorage.setItem('jj-user', JSON.stringify({id, at: Date.now()}));
-function remembered(){
-  try { const s = JSON.parse(sessionStorage.getItem('jj-user')); return Date.now() - s.at < 12 * 36e5 ? s.id : null; } catch { return null; }
-}
-
 // ---------- running ----------
 let today = dayKey(new Date());
 const notified = new Set();
@@ -105,6 +101,7 @@ async function start(){
   app.persisted = await backup.persist();
   await backup.daily();
   if (app.screen === 'home') redraw();
+  if (cloud.halfway() && isOwner()) A.gConnect(); // back from Google: finish connecting
 }
 function tick(){
   if (!app.user) return;
@@ -115,7 +112,7 @@ function tick(){
     if (b.status !== 'open' || new Date(b.remind) > now || notified.has(b.id)) continue;
     notified.add(b.id);
     if ('Notification' in window && Notification.permission === 'granted')
-      new Notification(t('Jabreshwar Jaldhara: delivery', 'જબરેશ્વર જળધારા: ડિલિવરી'), {body: `${cust(b.customerId)?.name ?? ''} · ${fmtWhen(b.due)} · ${itemsText(Object.entries(b.qty).map(([p, qty]) => ({p, qty})))}`});
+      navigator.serviceWorker?.ready.then(r => r.showNotification(t('Jabreshwar Jaldhara: delivery', 'જબરેશ્વર જળધારા: ડિલિવરી'), {body: `${cust(b.customerId)?.name ?? ''} · ${fmtWhen(b.due)} · ${itemsText(Object.entries(b.qty).map(([p, qty]) => ({p, qty})))}`})).catch(() => {}); // the way phones accept too
     if (app.screen === 'home') redraw();
   }
 }
@@ -159,9 +156,11 @@ document.addEventListener('keydown', e => { // Enter in a sign-in field presses 
   if (app.db.settings.users?.length && !app.db.settings.reg) await setSetting('reg', uid()); // set up before registers had an id
   app.hooks.afterSave = () => { cloud.soon(); return backup.run('save'); };
   app.hooks.backupFailed = () => toast(t('Saved. But the backup copy failed: press Back up now in Settings.', 'સચવાયું. પણ બેકઅપ કોપી ન થઈ: સેટિંગમાં "હમણાં બેકઅપ" દબાવો.'));
-  if (chan) chan.onmessage = refresh; // another window saved: work from the same records
-  if (!app.db.settings.users?.length) return go(cloud.configured() ? 'welcome' : 'setup');
-  app.user = app.db.settings.users.find(u => u.id === remembered() && !u.off && u.role !== 'driver');
+  if (chan) chan.onmessage = e => { if (e.data !== 'signout') return refresh(); sessionStorage.removeItem('jj-user'); if (app.user) location.reload(); }; // another window saved: work from the same records
+  let back = false;
+  try { back = cloud.configured() && await cloud.returned(); } catch (x) { if (!x.code) console.error(x); toast(cloudMsg(x.code)); }
+  if (!app.db.settings.users?.length) { go(cloud.configured() ? 'welcome' : 'setup'); if (back) document.querySelector('[data-a="join"]').click(); return; }
+  app.user = remembered();
   if (!app.user) return go('login');
   start(); tick();
 })();

@@ -59,7 +59,7 @@ export function ask({title, text = '', fields = [], ok = t('Save', 'સાચવ
     };
     dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? dlg.vals : null);
     dlg.returnValue = ''; dlg.showModal();
-    dlg.querySelector('input,select')?.focus();
+    dlg.querySelector('input,select,button')?.focus(); // not a link in the text
   });
 }
 export const confirmAsk = (title, text, ok, danger = false) => ask({title, text, ok, danger}).then(v => v !== null);

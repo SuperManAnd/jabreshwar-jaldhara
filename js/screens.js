@@ -4,7 +4,7 @@ import * as backup from './backup.js';
 import * as cloud from './cloud.js';
 import { VERSION } from './config.js';
 import { stamp } from './merge.js';
-import { app, S, A, IN, go, redraw, uid, commit, setSetting, saveUser, isOwner, drivers } from './state.js';
+import { app, S, A, IN, go, redraw, uid, commit, setSetting, saveUser, isOwner, drivers, remember } from './state.js';
 import { t, lang, pname, itemsText, rs, fmtDay, fmtWhen, fmtTime } from './i18n.js';
 import { ic, sm, esc, two, balPills, toast, ask, confirmAsk, printDoc, download } from './ui.js';
 import { startFlow, customerForm, placesOf, placeName, cust, kind, remindAt, prices } from './flow.js';
@@ -26,22 +26,20 @@ export function entryText(e, l = lang()){
 // Who did it: the driver if there was one, and who typed it in.
 const whoText = e => e.driver ? `${t('Driver', 'ડ્રાઇવર')} ${userName(e.driver)} (${t('entered by', 'લખ્યું')} ${userName(e.by)})` : userName(e.by);
 
-// ---------- Google (cloud.js does the work; this is what people see) ----------
+// ---------- the shared register (cloud.js does the work; this is what people see) ----------
 export const cloudMsg = code => ({
-  tap: t('Tap Connect to send to Google', 'Google માં મોકલવા "જોડો" દબાવો'),
+  tap: t("Tap Connect and choose the shop's Google account again", '"જોડો" દબાવો અને દુકાનનું Google એકાઉન્ટ ફરી પસંદ કરો'),
   offline: t('No internet. Everything is safe on this device', 'ઇન્ટરનેટ નથી. બધું આ ડિવાઇસ પર સલામત છે'),
-  denied: t('Google did not get permission. Try again and tick the box for Drive files', 'Google ને મંજૂરી મળી નહીં. ફરી પ્રયત્ન કરો અને Drive ફાઇલોની મંજૂરી આપો'),
-  closed: t('The Google window was closed. Try again', 'Google ની વિન્ડો બંધ થઈ ગઈ. ફરી પ્રયત્ન કરો'),
-  full: t('The Google Drive is full. Free some space', 'Google Drive ભરાઈ ગયું છે. જગ્યા ખાલી કરો'),
+  closed: t('Google sign-in was not finished. Try again', 'Google લોગિન પૂરું થયું નહીં. ફરી પ્રયત્ન કરો'),
   'wrong-account': t("That is a different Google account. Use the shop's account", 'આ બીજું Google એકાઉન્ટ છે. દુકાનનું એકાઉન્ટ વાપરો'),
   'no-register': t("No register in this Google account. Choose the shop's account", 'આ Google એકાઉન્ટમાં કોઈ રજિસ્ટર નથી. દુકાનનું એકાઉન્ટ પસંદ કરો'),
   'other-register': t('This Google account holds a different register', 'આ Google એકાઉન્ટમાં બીજું રજિસ્ટર છે'),
-  'bad-file': t('One file in Google could not be read. Update the app on every device', 'Google ની એક ફાઇલ વાંચી શકાઈ નહીં. દરેક ડિવાઇસ પર એપ અપડેટ કરો'),
-}[code] || t('Google did not answer. It will try again', 'Google તરફથી જવાબ નથી. ફરી પ્રયત્ન થશે'));
+  'bad-file': t('One entry could not be read. Update the app on every device', 'એક એન્ટ્રી વાંચી શકાઈ નહીં. દરેક ડિવાઇસ પર એપ અપડેટ કરો'),
+}[code] || t('The shared register did not answer. It will try again', 'સહિયારા રજિસ્ટર તરફથી જવાબ નથી. ફરી પ્રયત્ન થશે'));
 function gline(){
   const s = cloud.status(), wait = s.waiting ? ` · ${s.waiting} ${t('waiting', 'મોકલવાના બાકી')}` : '';
   if (s.state === 'off') return '';
-  const text = s.state === 'busy' ? t('Google: saving…', 'Google: સચવાય છે…') : s.state === 'ok' ? (s.waiting ? 'Google' + wait : `${t('Saved to Google ✓', 'Google માં સચવાયું ✓')} · ${fmtTime(s.lastAt)}`) : cloudMsg(s.state) + wait;
+  const text = s.state === 'busy' || (s.state === 'ok' && s.waiting) ? t('Updating all devices…', 'બધા ડિવાઇસ અપડેટ થાય છે…') : s.state === 'ok' ? `${t('Up to date with all devices ✓', 'બધા ડિવાઇસ સાથે અપ ટુ ડેટ ✓')} · ${fmtTime(new Date(s.okAt).toISOString())}` : cloudMsg(s.state) + wait;
   return `<div class="okline gline ${['ok', 'busy'].includes(s.state) ? '' : 'warn'}" role="status">${ic('cloud')}<span class="grow">${text}${s.clock ? `<br><b>${t("This device's clock is wrong. Fix the date and time.", 'આ ડિવાઇસની ઘડિયાળ ખોટી છે. તારીખ અને સમય સુધારો.')}</b>` : ''}</span>${s.state === 'tap' ? `<button class="btn sm" data-a="gConnect">${t('Connect', 'જોડો')}</button>` : ''}</div>`;
 }
 app.hooks.cloud = () => document.querySelectorAll('.gline').forEach(el => { el.outerHTML = gline(); });
@@ -68,7 +66,7 @@ S.home = () => {
     : `<span class="grow">${t('No backup file yet', 'હજી બેકઅપ ફાઇલ નથી')}</span><button class="btn sm" data-a="backupNow">${t('Back up now', 'હમણાં બેકઅપ')}</button>`;
   return `<section class="card morning"><h2>${lastDay ? t(`Closing count · ${fmtDay(L.dayStart(lastDay))}`, `છેલ્લો હિસાબ · ${fmtDay(L.dayStart(lastDay))}`) : t('Count right now', 'અત્યારની ગણતરી')}</h2>
     <div class="trio"><div><b>${close.atShop}</b>${t('jugs at shop', 'દુકાનમાં જગ')}</div><div><b>${close.out}</b>${t('with customers', 'ગ્રાહક પાસે')}</div><div><b>${rs(close.due)}</b>${t('money due', 'પૈસા બાકી')}</div></div>
-    <div class="okline ${bs.needsTap ? 'warn' : bs.level === 'ok' ? '' : bs.level}">${ic('save')}${bline}</div>${gline()}</section>
+    ${backup.byComputer() ? '' : `<div class="okline ${bs.needsTap ? 'warn' : bs.level === 'ok' ? '' : bs.level}">${ic('save')}${bline}</div>`}${gline()}</section>
     <div class="grid4">
       <button class="big water" data-a="start" data-flow="give">${ic('water')}${t('Give water', 'પાણી આપો')}</button>
       <button class="big back" data-a="start" data-flow="back">${ic('back')}${t('Take jugs back', 'જગ પાછા લો')}</button>
@@ -227,22 +225,21 @@ function googleCard(){
   if (!cloud.configured()) return '';
   const s = cloud.status(), on = s.state !== 'off';
   if (!on && !isOwner()) return '';
-  cloud.prepare().catch(() => {}); // so the sign-in window can open straight from the tap
-  return `<section class="card"><b>${ic('cloud', 'style="vertical-align:-6px"')} Google</b>
-    <p>${on ? t(`Saved to <b>${esc(s.email)}</b> and shared with every device that uses this account.`, `<b>${esc(s.email)}</b> માં સચવાય છે અને આ એકાઉન્ટવાળા દરેક ડિવાઇસ પર દેખાય છે.`)
-      : t("Save the register to the shop's Google Drive and see the same entries on every phone and PC. Use a Google account made only for the shop, and sign in to it only on the owner's own devices.", 'રજિસ્ટર દુકાનના Google Drive માં સાચવો અને દરેક ફોન અને PC પર એ જ એન્ટ્રી જુઓ. ફક્ત દુકાન માટે બનાવેલું Google એકાઉન્ટ વાપરો, અને ફક્ત માલિકના ડિવાઇસ પર તેમાં લોગિન કરો.')}</p>
+  return `<section class="card"><b>${ic('cloud', 'style="vertical-align:-6px"')} ${t('Same register on every device', 'દરેક ડિવાઇસ પર એક જ રજિસ્ટર')}</b>
+    <p>${on ? t(`Connected to <b>${esc(s.email)}</b>. Every phone and computer connected to this account shows the same register.`, `<b>${esc(s.email)}</b> સાથે જોડાયેલ. આ એકાઉન્ટ સાથે જોડાયેલા દરેક ફોન અને કમ્પ્યુટર પર એક જ રજિસ્ટર દેખાય છે.`)
+      : t('Connect any Google account you choose. Then connect the same account on the other phones and computers: a new entry shows on all of them within seconds.', 'તમને ગમે તે Google એકાઉન્ટ જોડો. પછી બીજા ફોન અને કમ્પ્યુટર પર એ જ એકાઉન્ટ જોડો: નવી એન્ટ્રી થોડી સેકન્ડમાં બધા પર દેખાશે.')}</p>
     ${on ? `<div class="gbox">${gline()}</div>` : ''}
-    <div class="acts" style="margin:10px 0 0">${on ? `<button class="btn sm" data-a="gConnect">${t('Send now', 'હમણાં મોકલો')}</button>${isOwner() ? `<button class="btn sm" data-a="gOff">${t('Disconnect', 'જોડાણ કાઢો')}</button>` : ''}` : `<button class="btn sm pri" data-a="gConnect">${t('Connect Google', 'Google જોડો')}</button>`}</div></section>`;
+    ${isOwner() ? `<div class="acts" style="margin:10px 0 0">${on ? `<button class="btn sm" data-a="gOff">${t('Disconnect', 'જોડાણ કાઢો')}</button><button class="btn sm danger" data-a="gCut">${t('Disconnect all devices', 'બધા ડિવાઇસ કાઢો')}</button>` : `<button class="btn sm pri" data-a="gConnect">${t('Connect Google', 'Google જોડો')}</button>`}</div>` : ''}</section>`;
 }
 S.settings = () => {
   const bs = backup.status(), owner = isOwner(), p = prices(), cnt = L.shopCounts(app.db), users = app.db.settings.users || [];
   return `<h1>${t('Settings', 'સેટિંગ')}</h1>
   <section class="card"><b>${ic('save', 'style="vertical-align:-6px"')} ${t('Backup', 'બેકઅપ')}</b>
-    <p>${backup.canFolder()
+    <p>${backup.byComputer() ? t('The computer saves the daily backup files. This device also keeps a copy of every day inside the app.', 'રોજની બેકઅપ ફાઇલ કમ્પ્યુટર સાચવે છે. આ ડિવાઇસ પણ એપમાં દરેક દિવસની કોપી રાખે છે.') : backup.canFolder()
       ? (bs.folderName ? t(`A backup file saves itself to the folder "<b>${esc(bs.folderName)}</b>" when the app opens each day and after every entry.`, `દરરોજ એપ ખોલતાં અને દરેક એન્ટ્રી પછી બેકઅપ આપમેળે "<b>${esc(bs.folderName)}</b>" ફોલ્ડરમાં સચવાય છે.`)
-        : t('Choose a backup folder, ideally on a USB drive or second disk. Until then, one backup file goes to Downloads each day.', 'બેકઅપ ફોલ્ડર પસંદ કરો, બને તો USB કે બીજી ડિસ્ક પર. ત્યાં સુધી દરરોજ એક ફાઇલ Downloads માં જશે.'))
+        : t('Choose a backup folder. A folder inside Google Drive (with Google Drive for desktop installed) or on a USB drive is best. Until then, one backup file goes to Downloads each day.', 'બેકઅપ ફોલ્ડર પસંદ કરો. Google Drive ની અંદરનું ફોલ્ડર (Google Drive for desktop સાથે) કે USB ડ્રાઇવ સૌથી સારું. ત્યાં સુધી દરરોજ એક ફાઇલ Downloads માં જશે.'))
       : t('On this device a backup file goes to Downloads the first time the app opens each day. Copy it to Google Drive or another phone now and then.', 'આ ડિવાઇસ પર દરરોજ પહેલી વાર એપ ખોલતાં બેકઅપ ફાઇલ Downloads માં જાય છે. ક્યારેક તેને Google Drive કે બીજા ફોનમાં કોપી કરો.')}</p>
-    <ul class="rows"><li><div class="row">${t('Last backup file', 'છેલ્લી બેકઅપ ફાઇલ')}<span class="pill ${bs.level === 'ok' ? 'ok' : 'money'}">${bs.last ? fmtWhen(bs.last) : t('none yet', 'હજી નથી')}</span></div></li>
+    <ul class="rows">${backup.byComputer() ? '' : `<li><div class="row">${t('Last backup file', 'છેલ્લી બેકઅપ ફાઇલ')}<span class="pill ${bs.level === 'ok' ? 'ok' : 'money'}">${bs.last ? fmtWhen(bs.last) : t('none yet', 'હજી નથી')}</span></div></li>`}
       <li><button class="row" data-go="copies">${two(t('Copies kept inside the app', 'એપમાં સાચવેલી કોપી'), t('one per day, last 14 days', 'દરરોજ એક, છેલ્લા 14 દિવસ'))}<span class="pill jug">${t('Show ›', 'જુઓ ›')}</span></button></li>
       <li><div class="row">${two(t('Browser keeps the data safe', 'બ્રાઉઝર ડેટા સાચવી રાખે છે'), app.persisted ? '' : t('Not promised, so keep the daily backups', 'ખાતરી નથી, તેથી રોજ બેકઅપ રાખો'))}<span class="pill ${app.persisted ? 'ok' : 'money'}">${app.persisted ? t('Yes ✓', 'હા ✓') : t('No', 'ના')}</span></div></li></ul>
     <div class="acts" style="margin:10px 0 0"><button class="btn sm" data-a="backupNow">${t('Back up now', 'હમણાં બેકઅપ')}</button>${backup.canFolder() && owner ? `<button class="btn sm" data-a="folder">${bs.folderName ? t('Change folder', 'ફોલ્ડર બદલો') : t('Choose folder', 'ફોલ્ડર પસંદ કરો')}</button>` : ''}${owner ? `<button class="btn sm" data-a="restore">${t('Restore', 'પાછું લાવો')}</button>` : ''}</div>
@@ -264,7 +261,7 @@ S.settings = () => {
 };
 
 // ---------- actions ----------
-// Shared entries would come straight back from Google, so a restore needs the link off first.
+// Shared entries would come straight back from the other devices, so a restore needs the link off first.
 const notShared = () => { if (!cloud.conf()) return true; toast(t('Disconnect Google first, then restore. For one wrong entry, cancel that entry instead.', 'પહેલાં Google નું જોડાણ કાઢો, પછી પાછું લાવો. એક ખોટી એન્ટ્રી માટે તે એન્ટ્રી રદ કરો.')); return false; };
 const numOk = (v, min = 0) => /^\d+$/.test(String(v).trim()) && Number(v) >= min;
 Object.assign(A, {
@@ -383,18 +380,22 @@ Object.assign(A, {
     const u = app.db.settings.users.find(x => x.id === d.id);
     if (!u.off && !await (u.role === 'driver'
       ? confirmAsk(t(`Remove ${u.name}?`, `${u.name} ને યાદીમાંથી કાઢવા છે?`), t('Their name no longer shows for new entries. Old entries stay.', 'નવી એન્ટ્રીમાં તેમનું નામ નહીં દેખાય. જૂની એન્ટ્રી રહેશે.'), t('Remove', 'કાઢો'), true)
-      : confirmAsk(t(`Block ${u.name}?`, `${u.name} ને બંધ કરવા છે?`), t('They can no longer sign in. Their old entries stay. If they knew the shop\'s Google password, change that too.', 'તે હવે લોગિન કરી શકશે નહીં. જૂની એન્ટ્રી રહેશે. જો તેમને દુકાનનો Google પાસવર્ડ ખબર હોય, તો તે પણ બદલો.'), t('Block', 'બંધ કરો'), true))) return;
+      : confirmAsk(t(`Block ${u.name}?`, `${u.name} ને બંધ કરવા છે?`), t('They can no longer sign in. Their old entries stay. If they have a connected device of their own, also press Disconnect all devices in Settings.', 'તે હવે લોગિન કરી શકશે નહીં. જૂની એન્ટ્રી રહેશે. જો તેમના પોતાના ડિવાઇસ પર એપ જોડાયેલી હોય, તો સેટિંગમાં "બધા ડિવાઇસ કાઢો" પણ દબાવો.'), t('Block', 'બંધ કરો'), true))) return;
     await saveUser({...u, off: !u.off, offAt: stamp(u.offAt)}); redraw();
   },
   gConnect: async () => {
     try { await cloud.connect(); }
     catch (x) {
       if (x.code !== 'other-register') { if (!x.code) console.error(x); toast(cloudMsg(x.code)); return redraw(); }
-      if (!ownerOnly() || !await confirmAsk(t('This Google account already has a register', 'આ Google એકાઉન્ટમાં પહેલેથી રજિસ્ટર છે'), t('Use the one from Google on this device? What is on this device now is replaced. A copy of it is kept first.', 'આ ડિવાઇસ પર Google વાળું રજિસ્ટર વાપરવું છે? હાલ અહીં જે છે તે બદલાઈ જશે. પહેલાં તેની કોપી સચવાશે.'), t('Use the one from Google', 'Google વાળું વાપરો'), true)) return;
+      if (!ownerOnly() || !await confirmAsk(t('This Google account already has a register', 'આ Google એકાઉન્ટમાં પહેલેથી રજિસ્ટર છે'), t('Use that one on this device? What is on this device now is replaced. A copy of it is kept first.', 'આ ડિવાઇસ પર Google વાળું રજિસ્ટર વાપરવું છે? હાલ અહીં જે છે તે બદલાઈ જશે. પહેલાં તેની કોપી સચવાશે.'), t('Use that one', 'તે વાપરો'), true)) { if (cloud.halfway()) await cloud.disconnect(); return redraw(); }
       try { await cloud.connect(true); } catch (y) { toast(cloudMsg(y.code)); return redraw(); }
-      sessionStorage.removeItem('jj-user'); return location.reload(); // different users now: sign in again
+      sessionStorage.removeItem('jj-user'); localStorage.removeItem('jj-user'); return location.reload(); // different users now: sign in again
     }
     redraw();
+  },
+  gCut: async () => {
+    if (!ownerOnly() || !await confirmAsk(t('Disconnect all devices?', 'બધા ડિવાઇસ કાઢવા છે?'), t('For a lost phone, or when someone leaves. Every device must choose the Google account again, this one now. No entry is lost.<br><br>Lost phone? Also <a href="https://myaccount.google.com/device-activity" target="_blank" rel="noopener">sign it out of Google</a>.', 'ફોન ખોવાય કે કોઈ કામ છોડે ત્યારે. દરેક ડિવાઇસે Google એકાઉન્ટ ફરી પસંદ કરવું પડશે, આ ડિવાઇસે હમણાં જ. કોઈ એન્ટ્રી જતી નથી.<br><br>ફોન ખોવાયો છે? <a href="https://myaccount.google.com/device-activity" target="_blank" rel="noopener">તેને Google માંથી પણ સાઇન આઉટ કરો</a>.'), t('Disconnect all', 'બધા કાઢો'), true)) return;
+    try { await cloud.cutOff(); } catch (x) { toast(cloudMsg(x.code)); }
   },
   gOff: async () => {
     if (!ownerOnly() || !await confirmAsk(t('Disconnect Google?', 'Google નું જોડાણ કાઢવું છે?'), t('This device keeps everything it has, but stops sending and receiving entries.', 'આ ડિવાઇસ પર બધું રહેશે, પણ એન્ટ્રી મોકલવાનું અને મેળવવાનું બંધ થશે.'), t('Disconnect', 'જોડાણ કાઢો'), true)) return;
@@ -406,9 +407,9 @@ Object.assign(A, {
     if (!v) return;
     const users = app.db.settings.users, me = users.find(u => u.id === app.user.id);
     if (!await verify(v.old, me)) return toast(t('Current password is wrong.', 'હાલનો પાસવર્ડ ખોટો છે.'));
-    await saveUser({...me, ...(await hashPassword(v.pw))}); toast(t('Password changed', 'પાસવર્ડ બદલાયો'));
+    remember(await saveUser({...me, ...(await hashPassword(v.pw))})); toast(t('Password changed', 'પાસવર્ડ બદલાયો'));
   },
-  signOut: () => { sessionStorage.removeItem('jj-user'); location.reload(); },
+  signOut: () => { sessionStorage.removeItem('jj-user'); localStorage.removeItem('jj-user'); location.reload(); },
 });
 Object.assign(IN, {
   csearch: el => { document.getElementById('clist').innerHTML = clist(el.value.trim() ? L.search(app.db, el.value) : byName()); },

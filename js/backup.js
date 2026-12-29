@@ -1,13 +1,15 @@
 // Daily backup without anyone remembering.
 // - Inside the app: a copy for each day (newest 14), refreshed after every save.
 // - As a file: on a PC with a chosen folder (e.g. a USB drive), today's file is rewritten after every save, no tap.
-//   Without folder access (Android, or no folder chosen yet), one file is downloaded on the first open of each day.
+//   A folder inside Google Drive (Drive for desktop) puts it in the owner's Drive. Without a folder, one file is downloaded
+//   on the first open of each day, except on phones that share the register: there the computer keeps the files.
 import * as store from './store.js';
 import { makeBackup, readBackup, summary, dayKey } from './ledger.js';
 import { app, setSetting, reload, uid } from './state.js';
 
 const fname = day => `jabreshwar-backup-${day}.json`;
 export const canFolder = () => 'showDirectoryPicker' in window;
+export const byComputer = () => !!app.db.settings.cloud?.linked && !app.db.settings.backupDir && (!canFolder() || matchMedia('(pointer: coarse)').matches);
 const settings = () => app.db.settings.backup || {};
 const save = patch => setSetting('backup', {...settings(), ...patch});
 
@@ -43,7 +45,7 @@ export async function run(mode){
   await store.snapshot(day, json);
   if (await toFolder(json, fname(day), mode === 'tap')) return save({lastFileAt: new Date().toISOString(), via: 'folder'});
   // a download cannot be confirmed (the phone may ask first), so it is reported as "sent to Downloads", not as saved
-  if (mode === 'tap' || (mode === 'daily' && !app.db.settings.backupDir)) { toDownloads(json, fname(day)); return save({lastFileAt: new Date().toISOString(), via: 'download'}); }
+  if (mode === 'tap' || (mode === 'daily' && !app.db.settings.backupDir && !byComputer())) { toDownloads(json, fname(day)); return save({lastFileAt: new Date().toISOString(), via: 'download'}); }
 }
 async function checkFolder(){
   const h = app.db.settings.backupDir;

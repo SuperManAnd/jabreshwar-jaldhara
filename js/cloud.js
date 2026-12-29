@@ -1,185 +1,209 @@
-// Saving the register in the shop's own Google Drive and combining every device's entries. There is no server of ours.
-// Each device writes only its own files and reads everyone's (js/merge.js has the rules). The app never waits for Google:
-// entries are saved on the device first, and go to Drive when there is internet and a sign-in.
-import { GOOGLE_CLIENT_ID } from './config.js';
+// One shared register in the shop's own Firebase database, so a new entry shows on every device within seconds.
+// Each device writes only its own versions of records and reads everyone's (js/merge.js has the rules). The app never
+// waits for the internet: entries are saved on the device first and are sent when there is a connection.
+import { GOOGLE_CLIENT_ID, FIREBASE_KEY, FIREBASE_DB } from './config.js';
 import * as store from './store.js';
 import * as backup from './backup.js';
 import * as M from './merge.js';
-import { APP, STORES, dayKey, makeBackup } from './ledger.js';
-import { app, chan, setSetting, refresh, reload } from './state.js';
+import { app, chan, forgetUser, nextStamp, refresh, reload, setSetting, uid } from './state.js';
 
-const SCOPE = 'https://www.googleapis.com/auth/drive.file'; // only files this app made, nothing else in the Drive
-const FILES = 'https://www.googleapis.com/drive/v3/files', UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
-const FOLDER = 'application/vnd.google-apps.folder', KEEP_DAYS = 30;
-const err = code => Object.assign(new Error(code), {code});
+const NOW = {'.sv': 'timestamp'}, BATCH = 300, WAITING = 'jj-signin'; // NOW: the database fills in its own clock
+const err = (code, status) => Object.assign(new Error(code), {code, status});
 
-export const configured = () => !!GOOGLE_CLIENT_ID;
-export const conf = () => app.db?.settings.cloud; // {email, seen, pushed, claimed, lastAt, clock}
-let state = '', changed = 0, busy = false, again = false, last = 0, timer;
+export const configured = () => !!(GOOGLE_CLIENT_ID && FIREBASE_KEY && FIREBASE_DB);
+const link = () => app.db?.settings.cloud; // {uid, email, refresh, linked, cursor, lastAt, sig, claimed}
+export const conf = () => link()?.linked ? link() : undefined;
+export const halfway = () => !!link() && !link().linked; // back from Google, not joined to a register yet
+const save = patch => setSetting('cloud', {...link(), ...patch});
+let state = '', changed = 0, busy = false, again = false, last = 0, okAt = 0, clock = false, cutting = false, timer;
 const show = s => { state = s; app.hooks.cloud?.(); };
 export function status(){
   const c = conf();
   if (!c) return {state: 'off', waiting: 0};
-  const waiting = STORES.reduce((n, s) => n + app.db[s].filter(r => r.dev === app.db.settings.device && r.upd > c.lastAt).length, 0);
-  return {state: state || 'tap', waiting, email: c.email, lastAt: c.lastAt, clock: c.clock};
+  const waiting = M.outgoing(app.db, app.db.settings.device, c.lastAt).length + (M.signature(M.shared(app.db.settings)) === c.sig ? 0 : 1); // the last one: users and prices
+  return {state: state || 'busy', waiting, email: c.email, okAt, clock};
 }
 
-// ---- Google sign-in: a token for about an hour, kept only while this window lives ----
-let token = null, gis;
-try { token = JSON.parse(sessionStorage.getItem('jj-google')); } catch { /* sign in again */ }
-const hasToken = () => token && Date.now() < token.until;
-const forget = () => { token = null; sessionStorage.removeItem('jj-google'); };
-// Loaded ahead of the tap, so the sign-in window opens straight from the tap and is not blocked.
-export function prepare(){
-  return gis ??= new Promise((ok, no) => {
-    const s = document.createElement('script');
-    s.src = 'https://accounts.google.com/gsi/client'; s.onload = ok;
-    s.onerror = () => { gis = null; s.remove(); no(err('offline')); };
-    document.head.append(s);
-  });
-}
-async function signIn(email){
-  await prepare();
-  const {oauth2} = window.google.accounts;
-  return new Promise((ok, no) => oauth2.initTokenClient({client_id: GOOGLE_CLIENT_ID, scope: SCOPE, ...(email ? {login_hint: email} : {}),
-    callback: r => {
-      if (r.error || !oauth2.hasGrantedAllScopes(r, SCOPE)) return no(err('denied'));
-      token = {value: r.access_token, until: Date.now() + (Number(r.expires_in) - 60) * 1000};
-      sessionStorage.setItem('jj-google', JSON.stringify(token)); ok();
-    },
-    error_callback: () => no(err('closed'))}).requestAccessToken({prompt: email ? '' : 'select_account'}));
-}
-
-// ---- Drive ----
-async function api(url, opt = {}){
+async function net(url, opt){
   let r;
-  try { r = await fetch(url, {...opt, headers: {Authorization: 'Bearer ' + token.value, ...opt.headers}}); } catch { throw err('offline'); }
-  if (r.ok) return r;
-  if (r.status === 401) { forget(); throw err('tap'); }
-  throw err(/storageQuotaExceeded/.test(await r.text()) ? 'full' : 'error');
-}
-async function list(){
-  const out = []; let pageToken = '';
-  do {
-    const j = await (await api(FILES + '?' + new URLSearchParams({q: "trashed = false and appProperties has { key='jj' and value='1' }", pageSize: '1000',
-      fields: 'nextPageToken,files(id,md5Checksum,createdTime,appProperties)', ...(pageToken ? {pageToken} : {})}))).json();
-    out.push(...j.files); pageToken = j.nextPageToken;
-  } while (pageToken);
-  return out;
-}
-const read = async f => { const r = await api(`${FILES}/${f.id}?alt=media`); try { return await r.json(); } catch { return null; } };
-// A new file (meta) or new content for one of ours (id). Resumable, because a yearly backup can pass the 5 MB limit of a simple upload.
-async function write(id, meta, body){
-  const start = await api(`${UPLOAD}${id ? '/' + id : ''}?uploadType=resumable&fields=id,md5Checksum,modifiedTime`,
-    {method: id ? 'PATCH' : 'POST', headers: {'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json'}, body: JSON.stringify(id ? {} : meta)});
-  return (await api(start.headers.get('Location'), {method: 'PUT', headers: {'Content-Type': 'application/json'}, body})).json();
-}
-const prop = (f, k) => f.appProperties?.[k];
-async function folder(files){
-  const f = files.find(x => prop(x, 'kind') === 'folder');
-  if (f) return f.id;
-  const r = await api(FILES + '?fields=id', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({name: 'Jabreshwar Jaldhara register', mimeType: FOLDER, appProperties: {jj: '1', kind: 'folder'}})});
-  return (await r.json()).id;
+  try { r = await fetch(url, {...opt, signal: AbortSignal.timeout(60e3)}); } catch { throw err('offline'); }
+  if (!r.ok) throw Object.assign(err('error', r.status), {text: await r.text().catch(() => '')});
+  return r.status === 204 ? null : r.json();
 }
 
-// ---- one round: read what is new, combine, write our own parts ----
+// ---- signing in: Google once on each device, then it stays connected ----
+const claims = jwt => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+const here = () => new URL('.', location.href).href;
+let id = null; // {token, until}: lasts an hour and is renewed without anyone noticing
+function keep(token, seconds){
+  id = {token, until: Date.now() + (Number(seconds) - 120) * 1000};
+  clock = Math.abs(Date.now() - claims(token).iat * 1000) > 10 * 60e3; // the server's clock against this device's
+}
+async function idToken(){
+  if (id && Date.now() < id.until) return id.token;
+  const refresh = link()?.refresh; // none: disconnected a moment ago, or cut off
+  if (!refresh) throw err('tap');
+  let j;
+  try { j = await net(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE_KEY}`, {method: 'POST', body: new URLSearchParams({grant_type: 'refresh_token', refresh_token: refresh})}); }
+  catch (e) { throw e.status === 400 ? err('tap') : e; } // the account was switched off or removed: only a new sign-in helps
+  if (!link()) throw err('tap');
+  keep(j.id_token, j.expires_in);
+  if (j.refresh_token !== refresh) await save({refresh: j.refresh_token});
+  return id.token;
+}
+// The whole page goes to Google and comes back, because an installed app on an iPhone handles that better than a pop-up.
+function signIn(){
+  const w = {state: uid(), nonce: uid()};
+  localStorage.setItem(WAITING, JSON.stringify(w));
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({client_id: GOOGLE_CLIENT_ID, redirect_uri: here(), response_type: 'id_token', scope: 'openid email', prompt: 'select_account', ...w}));
+  return new Promise(() => {});
+}
+// Called at every start: true when this start is the way back from Google.
+export async function returned(){
+  const h = new URLSearchParams(location.hash.slice(1)), w = JSON.parse(localStorage.getItem(WAITING));
+  if (!w || h.get('state') !== w.state) return false;
+  localStorage.removeItem(WAITING); history.replaceState(null, '', location.pathname);
+  const token = h.get('id_token');
+  if (!token) throw err('closed');
+  if (claims(token).nonce !== w.nonce) throw err('error');
+  const r = await net(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${FIREBASE_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({postBody: String(new URLSearchParams({id_token: token, providerId: 'google.com'})), requestUri: here(), returnSecureToken: true})});
+  if (conf() && conf().uid !== r.localId) throw err('wrong-account');
+  await save({uid: r.localId, email: r.email, refresh: r.refreshToken});
+  keep(r.idToken, r.expiresIn);
+  return true;
+}
+
+// ---- the database: shops/<account>/ {info, last, rec/<device~store~id>: {t: server time, j: the record as text}} ----
+async function db(path, params, opt){
+  const account = link()?.uid, q = new URLSearchParams({...params, auth: await idToken()});
+  try { return await net(`${FIREBASE_DB}/shops/${account}${path}.json?${q}`, opt); }
+  catch (e) { if (e.status === 401) id = null; throw e; }
+}
+// Reads a few seconds back as well: if the server's clock ever steps back a little, no entry may be missed.
+async function read(cursor){
+  let rows;
+  try { rows = Object.values(await db('/rec', {orderBy: '"t"', startAt: Math.max(0, cursor - 10e3)}) ?? {}); }
+  catch (e) { throw e.status === 401 && /denied/i.test(e.text) ? err('cut') : e; } // the owner disconnected every device: see cutOff
+  return {...M.unpack(rows.map(r => r.j)), n: rows.length, cursor: rows.reduce((m, r) => Math.max(m, r.t), cursor)};
+}
+async function send(rows){
+  for (let i = 0; i < rows.length; i += BATCH) {
+    const body = {last: NOW}; // `last` is the doorbell every device listens to
+    for (const x of rows.slice(i, i + BATCH)) body['rec/' + x.key] = {t: NOW, j: M.pack(x.s, x.r)};
+    await db('', {print: 'silent'}, {method: 'PATCH', body: JSON.stringify(body)});
+  }
+}
+// The rules let the first register in and refuse any other one after that.
+async function claim(){
+  try { await db('/info', {}, {method: 'PUT', body: JSON.stringify({reg: app.db.settings.reg})}); }
+  catch (e) { throw e.status === 401 ? err('other-register') : e; }
+}
+
+// ---- one round: take in what is new, then send what this device changed ----
 async function round(){
-  const c = conf(), {device, reg} = app.db.settings, files = await list();
-  let parts = files.filter(f => prop(f, 'kind') === 'part');
-  if (parts.some(f => prop(f, 'reg') !== reg)) throw err('other-register');
-  // files we knew are gone (someone emptied the folder): start over, and take over whatever no file holds any more
-  const ids = new Set(parts.map(f => f.id)), lost = Object.keys(c.seen).some(id => !ids.has(id));
-  const seen = lost ? {} : {...c.seen}, pushed = lost ? {} : {...c.pushed}, first = lost || !c.claimed;
-  const fresh = parts.filter(f => seen[f.id] !== f.md5Checksum);
-  const got = await Promise.all(fresh.map(read)), good = got.filter(p => M.validPart(p, reg));
-  changed += await store.mergeIn(good);
-  fresh.forEach((f, i) => { if (good.includes(got[i])) seen[f.id] = f.md5Checksum; });
-  let raw = await store.loadAll();
-  const joins = M.duplicates(raw).map(r => ({...r, upd: M.stamp(r.upd), dev: device}));
+  const {device} = app.db.settings;
+  let c = conf(), got = await read(c.cursor);
+  if (c.cursor && !got.n) { c = {...c, cursor: 0, lastAt: '', sig: '', claimed: false}; await claim(); got = await read(0); } // someone emptied the database: every device puts back what it has
+  changed += await store.mergeIn(got.parts);
+  const joins = M.duplicates(await store.loadAll()).map(r => ({...r, upd: nextStamp(r.upd), dev: device}));
   if (joins.length) { await store.putAll({customers: joins}); changed += joins.length; }
-  if (first && good.length === got.length) await store.putAll(M.unshared(raw, good, device));
+  if (!c.claimed && !got.bad) await store.putAll(M.unshared(await store.loadAll(), got.parts, device));
 
   await reload(); // from here on the app works with the combined records; who is signed in and the screen follow after sending
-  raw = await store.loadAll();
-  let dir, clock = c.clock;
-  const add = async (name, props, body) => write(null, {name, parents: [dir ??= await folder(files)], appProperties: {jj: '1', reg, ...props}}, body);
-  const mine = M.partsOf(raw, device);
-  for (const [part, data] of Object.entries(mine)) {
-    const sig = M.signature(data), old = parts.find(f => prop(f, 'dev') === device && prop(f, 'part') === part);
-    if (old && pushed[part] === sig) continue;
-    const body = JSON.stringify(M.makePart(reg, device, part, data));
-    const f = old ? await write(old.id, null, body) : await add(`register-${part}-${device}.json`, {kind: 'part', dev: device, part}, body);
-    seen[f.id] = f.md5Checksum; pushed[part] = sig;
-    clock = Math.abs(Date.now() - Date.parse(f.modifiedTime)) > 10 * 60e3; // Google's clock against this device's
-  }
-  const top = STORES.flatMap(s => raw[s]).reduce((m, r) => r.dev === device && r.upd > m ? r.upd : m, new Date(last).toISOString());
-
-  // a full dated copy, the same file as the normal backup, once a day by whichever device comes first
-  const today = dayKey(new Date()), daily = files.filter(f => prop(f, 'kind') === 'daily');
-  if (!daily.some(f => prop(f, 'day') === today)) await add(`jabreshwar-backup-${today}.json`, {kind: 'daily', day: today}, JSON.stringify(makeBackup(app.db)));
-  const oldest = dayKey(new Date(Date.now() - KEEP_DAYS * 864e5));
-  for (const f of daily) if (prop(f, 'day') < oldest) await api(`${FILES}/${f.id}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: '{"trashed":true}'});
-
-  if (conf()) await setSetting('cloud', {...c, seen, pushed, claimed: true, lastAt: top, clock}); // unless it was disconnected meanwhile
-  if (good.length < got.length) throw err('bad-file');
+  const raw = await store.loadAll(), out = M.outgoing(raw, device, c.lastAt), mine = M.shared(raw.settings), sig = M.signature(mine);
+  const lastAt = out.reduce((m, x) => x.r.upd > m ? x.r.upd : m, c.lastAt);
+  if (sig !== c.sig) out.push({key: M.keyOf(device, 'settings'), s: 'settings', r: mine});
+  await send(out);
+  // an unreadable record is asked for again until this app is new enough to understand it
+  if (conf()) await save({cursor: got.bad ? c.cursor : got.cursor, lastAt, sig, claimed: c.claimed || !got.bad}); // unless it was disconnected meanwhile
+  if (got.bad) throw err('bad-file');
 }
 export async function sync(){
-  if (!conf()) return;
+  if (!conf() || cutting) return;
   if (busy) { again = true; return; }
   if (!navigator.onLine) return show('offline');
-  if (!hasToken()) return show('tap');
-  busy = true; again = false; last = Date.now(); show('busy');
+  busy = true; again = false; last = Date.now();
+  if (status().waiting) show('busy');
   try {
-    // only one window of this device talks to Drive at a time
-    await navigator.locks.request('jj-sync', {ifAvailable: true}, lock => lock && round());
-    show('ok');
-  } catch (e) { if (!e.code) console.error(e); show(e.code || 'error'); }
+    await navigator.locks.request('jj-sync', () => conf() && round()); // one window of this device at a time
+    okAt = Date.now(); show('ok');
+  } catch (e) {
+    if (!e.code) console.error(e);
+    if (e.code === 'cut' && conf() && !cutting) { id = null; await save({refresh: ''}); forgetUser(); } // once: whoever signs in to the app again sees the Connect button
+    show(e.code === 'cut' ? 'tap' : e.code || 'error');
+  }
   // also when sending failed: someone the owner has blocked must be signed out, in every window, as soon as this device knows
   const me = app.user && app.db.settings.users?.find(u => u.id === app.user.id);
-  if (changed || (app.user && (!me || me.off))) try { if (changed) chan?.postMessage('changed'); await refresh(); changed = 0; } catch (e) { console.error(e); }
+  if (changed || (app.user && (!me || me.off))) try {
+    if (changed) chan?.postMessage('changed');
+    await refresh(); changed = 0;
+    await backup.run('save'); // so the backup folder also gets the entries made on other devices
+  } catch (e) { console.error(e); }
   busy = false;
-  if (again) soon();
+  if (again) return soon();
+  if (state === 'ok') listen();
 }
-export const soon = () => { clearTimeout(timer); timer = setTimeout(sync, 1500); };
-export const tick = () => { if (Date.now() - last > 60e3) sync(); };
-export function start(){
-  if (!conf()) return;
-  prepare().catch(() => {}); sync();
-}
-window.addEventListener('online', () => sync());
-window.addEventListener('offline', () => conf() && show('offline'));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+export const soon = () => { clearTimeout(timer); timer = setTimeout(sync, 200); };
 
-// ---- connecting this device; must start from a tap ----
+// ---- the doorbell: the database tells this device the moment anyone has sent something ----
+let bell = null, beat = 0;
+const hush = () => { bell?.close(); bell = null; };
+async function listen(){
+  if (bell || !conf()) return;
+  const mine = bell = {close(){}}; // so a second call does not open another one while waiting for the token
+  let s;
+  try { s = new EventSource(`${FIREBASE_DB}/shops/${link().uid}/last.json?auth=${await idToken()}`); } catch { if (bell === mine) bell = null; return; }
+  if (bell !== mine) return s.close();
+  bell = s; beat = Date.now();
+  const lost = wait => { if (bell === s) { hush(); setTimeout(sync, wait); } };
+  s.addEventListener('put', () => { beat = Date.now(); sync(); });
+  s.addEventListener('keep-alive', () => { beat = Date.now(); });
+  s.addEventListener('auth_revoked', () => { id = null; lost(300); }); // after an hour: comes back with a new token
+  s.addEventListener('cancel', () => lost(5000)); s.onerror = () => lost(5000);
+}
+// The database gives a sign of life every 30 seconds. Without one the line is dead, for example after the phone slept.
+const wake = () => { if (state === 'tap') return; if (Date.now() - beat > 75e3) hush(); if (!bell || Date.now() - last > 5 * 60e3) sync(); };
+export const tick = wake, start = sync;
+window.addEventListener('online', () => { hush(); sync(); });
+window.addEventListener('offline', () => { hush(); if (conf()) show('offline'); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && conf()) { wake(); sync(); } });
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }); // came back from Google with the Back button
+
+// ---- connecting this device ----
 export async function connect(replace = false){
-  const c = conf();
-  if (!hasToken()) await signIn(c?.email);
-  const email = (await (await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json()).user.emailAddress;
-  if (c && email !== c.email) { forget(); throw err('wrong-account'); }
-  if (!c) {
-    const parts = (await list()).filter(f => prop(f, 'kind') === 'part').sort((a, b) => a.createdTime < b.createdTime ? -1 : 1);
-    const isNew = !app.db.settings.users?.length;
-    if (isNew && !parts.length) { forget(); throw err('no-register'); }
-    if (parts.length && !parts.some(f => prop(f, 'reg') === app.db.settings.reg)) {
+  const c = link();
+  if (!c || state === 'tap') return signIn();
+  if (!c.linked) {
+    const info = await db('/info'), isNew = !app.db.settings.users?.length;
+    if (isNew && !info) { await disconnect(); throw err('no-register'); }
+    if (info && info.reg !== app.db.settings.reg) {
       if (!isNew && !replace) throw err('other-register');
-      await adopt(parts, isNew);
-    }
-    await setSetting('cloud', {email, seen: {}, pushed: {}, claimed: false, lastAt: '', clock: false});
+      await adopt(info.reg, isNew);
+    } else { await claim(); await save({linked: true, cursor: 0, lastAt: '', sig: '', claimed: false}); }
   }
   await sync();
 }
-// Make this device a copy of the register that is in Google. What was here is kept as a backup first.
-async function adopt(parts, isNew){
-  const reg = prop(parts[0], 'reg'), got = await Promise.all(parts.filter(f => prop(f, 'reg') === reg).map(read));
-  if (!got.every(p => M.validPart(p, reg))) throw err('bad-file');
-  const db = M.mergeDb(M.empty(), got);
-  if (!db.settings.users?.some(u => u.role === 'owner')) throw err('no-register');
+// Make this device a copy of the shared register. What was here is kept as a backup first.
+async function adopt(reg, isNew){
+  const c = link(), got = await read(0);
+  if (got.bad) throw err('bad-file');
+  const all = M.mergeDb(M.empty(), got.parts);
+  if (!all.settings.users?.some(u => u.role === 'owner')) throw err('no-register');
   if (!isNew) await backup.keepNow();
-  await store.replaceAll({...db, settings: {...db.settings, reg}});
+  await store.replaceAll({...all, settings: {...all.settings, reg}});
   await reload();
+  await setSetting('cloud', {...c, linked: true, cursor: got.cursor, lastAt: '', sig: '', claimed: true});
+}
+// For a lost phone or someone who left: the rules refuse every sign-in to Google made before this moment, also this device's own,
+// so it goes straight back to Google. The others are signed out of the app and must connect again; what they had not sent stays on them.
+export async function cutOff(){
+  await sync(); // first what the other devices still have to hear, such as a block
+  cutting = true; hush(); // this device is refused too from here on, and must not take that for being cut off by someone else
+  try { await db('/revokedAt', {}, {method: 'PUT', body: JSON.stringify(NOW)}); } catch (e) { cutting = false; sync(); throw e; }
+  await new Promise(r => setTimeout(r, 1500)); // sign-in times are in whole seconds, and the new one must be later
+  return signIn();
 }
 export async function disconnect(){
-  if (hasToken()) window.google?.accounts.oauth2.revoke?.(token.value, () => {});
-  forget(); state = ''; await setSetting('cloud', undefined); app.hooks.cloud?.();
+  hush(); id = null; state = ''; await setSetting('cloud', undefined); app.hooks.cloud?.();
 }

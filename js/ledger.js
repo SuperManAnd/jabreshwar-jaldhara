@@ -175,7 +175,7 @@ export function toCSV(rows){
   };
   return '\uFEFF' + rows.map(r => r.map(cell).join(',')).join('\r\n');
 }
-// The backup folder, this device's id and its Google link belong to one device, never to a file.
+// The backup folder, this device's id and its online link belong to one device, never to a file.
 const shopSettings = ({backupDir, device, cloud, ...rest}) => rest;
 export function makeBackup(db, now = new Date()){
   const settings = shopSettings(db.settings);

@@ -1,7 +1,7 @@
 // Combining the records of several devices. Pure functions, tested in Node.
 // Every record carries `upd` (last change) and `dev` (the device that changed it); the newest version of an id wins.
-// A device only ever writes its own files ("parts"), so no device can overwrite another one's entries.
-import { APP, STORES, validRecords, validSettings } from './ledger.js';
+// A device only ever writes its own versions online, so no device can overwrite another one's entries.
+import { STORES, validRecords, validSettings } from './ledger.js';
 
 export const SHARED = ['users', 'prices', 'pricesAt', 'recovery']; // settings every device shares; the rest belong to one device
 export const empty = () => ({...Object.fromEntries(STORES.map(s => [s, []])), settings: {}});
@@ -32,22 +32,28 @@ export function mergeDb(raw, parts){
   return {...out, settings: parts.reduce((a, p) => p.data.settings ? mergeSettings(a, p.data.settings) : a, raw.settings)};
 }
 
-// ---- what this device writes: one part per month it changed something in, and one for the shared settings ----
-export function partsOf(raw, dev){
-  const parts = {settings: {settings: Object.fromEntries(SHARED.filter(k => raw.settings[k] !== undefined).map(k => [k, raw.settings[k]]))}};
-  for (const s of STORES) for (const r of raw[s]) if (r.dev === dev) ((parts[r.upd.slice(0, 7)] ??= {})[s] ??= []).push(r);
-  return parts;
+// ---- the online copy: one small text per record, kept under the device that changed it last ----
+const safe = id => encodeURIComponent(id).replace(/\./g, '%2E'); // the database allows no dots or slashes in a key
+export const keyOf = (dev, s, id = '') => [dev, s, safe(id)].join('~');
+export const pack = (s, r) => JSON.stringify({s, r});
+export const shared = settings => Object.fromEntries(SHARED.filter(k => settings[k] !== undefined).map(k => [k, settings[k]]));
+export const signature = s => JSON.stringify([(s.users ?? []).map(u => u.id + (u.upd ?? '') + (u.offAt ?? '')).sort(), s.pricesAt ?? '', !!s.recovery]);
+// What this device changed after `since`. Its own changes always carry a later time than the one before (state.js, nextStamp).
+export const outgoing = (raw, dev, since) => STORES.flatMap(s => raw[s].filter(r => r.dev === dev && r.upd > since).map(r => ({key: keyOf(dev, s, r.id), s, r})));
+// The texts come from outside the app, so each one must be exactly what the app writes; anything else is counted as bad and left out.
+export function unpack(texts){
+  const data = {}, parts = [{data}]; let bad = 0;
+  for (const text of texts) {
+    let x;
+    try { x = JSON.parse(text); } catch { /* bad */ }
+    if (x?.s === 'settings' && validSettings(x.r)) parts.push({data: {settings: x.r}});
+    else if (STORES.includes(x?.s) && validRecords({[x.s]: [x.r]})) (data[x.s] ??= []).push(x.r);
+    else bad++;
+  }
+  return {parts, bad};
 }
-export function signature(data){
-  if (data.settings) return JSON.stringify([(data.settings.users ?? []).map(u => u.id + (u.upd ?? '') + (u.offAt ?? '')).sort(), data.settings.pricesAt ?? '', !!data.settings.recovery]);
-  const all = STORES.flatMap(s => data[s] ?? []);
-  return all.length + '|' + all.reduce((m, r) => r.upd > m ? r.upd : m, '');
-}
-export const makePart = (reg, dev, part, data) => ({app: APP, kind: 'part', version: 1, reg, dev, part, data});
-export const validPart = (f, reg) => !!f && f.app === APP && f.kind === 'part' && f.version === 1 && f.reg === reg
-  && f.data !== null && typeof f.data === 'object' && validRecords(f.data) && (f.data.settings === undefined || validSettings(f.data.settings));
 
-// Records no file in Drive has yet although another device (or an older version of the app) made them,
+// Records the online copy does not have yet although another device (or an older version of the app) made them,
 // e.g. after restoring the backup of a broken phone: this device takes over writing them.
 export function unshared(raw, parts, dev){
   const out = {}, now = new Date().toISOString();
