@@ -198,7 +198,9 @@ async function adopt(reg, isNew){
 // For a lost phone or someone who left: the rules refuse every sign-in to Google made before this moment, also this device's own,
 // so it goes straight back to Google. The others are signed out of the app and must connect again; what they had not sent stays on them.
 export async function cutOff(){
+  while (busy) await new Promise(r => setTimeout(r, 100)); // sync() would come straight back without sending anything
   await sync(); // first what the other devices still have to hear, such as a block
+  if (status().waiting) throw err(state); // not sent: cutting off now would let someone just blocked back in
   cutting = true; hush(); // this device is refused too from here on, and must not take that for being cut off by someone else
   try { await db('/revokedAt', {}, {method: 'PUT', body: JSON.stringify(NOW)}); } catch (e) { cutting = false; sync(); throw e; }
   await new Promise(r => setTimeout(r, 1500)); // sign-in times are in whole seconds, and the new one must be later

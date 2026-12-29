@@ -7,7 +7,7 @@ import * as store from './store.js';
 import { makeBackup, readBackup, summary, dayKey } from './ledger.js';
 import { app, setSetting, reload, uid } from './state.js';
 
-const fname = day => `jabreshwar-backup-${day}.json`;
+const fname = day => `register-backup-${day}.json`;
 export const canFolder = () => 'showDirectoryPicker' in window;
 export const byComputer = () => !!app.db.settings.cloud?.linked && !app.db.settings.backupDir && (!canFolder() || matchMedia('(pointer: coarse)').matches);
 const settings = () => app.db.settings.backup || {};
@@ -73,7 +73,7 @@ export async function readFile(file){
 export async function keepNow(){
   const d = new Date(), now = JSON.stringify(makeBackup(app.db)), stamp = `${dayKey(d)}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
   await store.snapshot('before-restore-' + stamp, now);
-  if (!await toFolder(now, `jabreshwar-before-restore-${stamp}.json`, true)) toDownloads(now, `jabreshwar-before-restore-${stamp}.json`);
+  if (!await toFolder(now, `register-before-restore-${stamp}.json`, true)) toDownloads(now, `register-before-restore-${stamp}.json`);
 }
 export async function restore(data){
   await keepNow();

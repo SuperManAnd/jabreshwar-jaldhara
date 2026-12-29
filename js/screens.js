@@ -4,10 +4,10 @@ import * as backup from './backup.js';
 import * as cloud from './cloud.js';
 import { VERSION } from './config.js';
 import { stamp } from './merge.js';
-import { app, S, A, IN, go, redraw, uid, commit, setSetting, saveUser, isOwner, drivers, remember } from './state.js';
-import { t, lang, pname, itemsText, rs, fmtDay, fmtWhen, fmtTime } from './i18n.js';
+import { app, S, A, IN, go, redraw, uid, commit, saveShared, saveUser, isOwner, drivers, remember } from './state.js';
+import { t, lang, pname, shopName, itemsText, rs, fmtDay, fmtWhen, fmtTime } from './i18n.js';
 import { ic, sm, esc, two, balPills, toast, ask, confirmAsk, printDoc, download } from './ui.js';
-import { startFlow, customerForm, placesOf, placeName, cust, kind, remindAt, prices } from './flow.js';
+import { startFlow, customerForm, placesOf, placeName, cust, kind, remindAt, prices, products, sold } from './flow.js';
 import { hashPassword, verify } from './auth.js';
 
 const ownerOnly = () => { if (isOwner()) return true; toast(t('Only the owner can do this.', 'આ ફક્ત માલિક કરી શકે.')); return false; };
@@ -130,7 +130,7 @@ const billHtml = b => `<p><b>${esc(b.who)}</b><br>+91 ${esc(b.c.mobile)}</p>
   <table>${b.items.length ? `<thead><tr><th>${t('Item', 'વસ્તુ')}</th><th class="n">${t('Rate', 'ભાવ')}</th><th class="n">₹</th></tr></thead>` : ''}<tbody>${b.items.map(([n, r, a]) => `<tr><td>${esc(n)}</td><td class="n">${rs(r)}</td><td class="n">${rs(a)}</td></tr>`).join('')}
   ${b.sums.map(([n, v]) => `<tr><td colspan="2">${esc(n)}</td><td class="n"><b>${esc(v)}</b></td></tr>`).join('')}</tbody></table>
   <p class="hint" style="margin:8px 0 0">${t('Not a tax invoice', 'આ ટેક્સ ઇન્વૉઇસ નથી')}</p>`;
-const billText = (b, e) => [`*${t('Jabreshwar Jaldhara', 'જબરેશ્વર જળધારા')}*`, `${b.head} · ${fmtWhen(e.at)}`, b.who, '',
+const billText = (b, e) => [`*${shopName()}*`, `${b.head} · ${fmtWhen(e.at)}`, b.who, '',
   ...b.items.map(([n, r, a]) => `${n} × ${rs(r)} = ${rs(a)}`), ...b.sums.map(([n, v]) => `${n}: ${v}`)].join('\n');
 const billEntry = id => app.db.entries.find(e => e.id === id && !app.db.voids.some(v => v.entryId === id));
 S.bill = id => {
@@ -248,11 +248,12 @@ S.settings = () => {
   <section class="card"><b>${ic('users', 'style="vertical-align:-6px"')} ${t('Users', 'યુઝર')}</b><ul class="rows">
     ${users.map(u => `<li><div class="row">${two(esc(u.name), `${u.role === 'driver' ? '' : esc(u.id) + ' · '}${ROLE(u.role)}${u.off ? ' · ' + (u.role === 'driver' ? t('removed', 'કાઢેલ') : t('blocked', 'બંધ')) : ''}`)}${owner && u.role !== 'owner' ? `<button class="btn sm ${u.off ? '' : 'danger'}" data-a="blockUser" data-id="${esc(u.id)}">${u.role === 'driver' ? (u.off ? t('Add back', 'ફરી ઉમેરો') : t('Remove', 'કાઢો')) : u.off ? t('Allow again', 'ફરી ચાલુ કરો') : t('Block', 'બંધ કરો')}</button>` : ''}</div></li>`).join('')}</ul>
     <div class="acts" style="margin:10px 0 0">${owner ? `<button class="btn sm" data-a="addDriver">+ ${t('Driver', 'ડ્રાઇવર')}</button><button class="btn sm" data-a="addUser">+ ${t('Staff', 'સ્ટાફ')}</button>` : ''}<button class="btn sm" data-a="changePw">${t('My password', 'મારો પાસવર્ડ')}</button></div></section>
-  <section class="card form"><b>${t('Prices', 'ભાવ')}</b><table><thead><tr><th></th><th class="n">${t('Our jug', 'અમારો જગ')}</th><th class="n">${t('Their jug', 'ગ્રાહકનો')}</th></tr></thead><tbody>
-    ${L.PRODUCTS.map(k => `<tr><td>${pname(k)}</td><td class="n">${owner ? `<input class="f-in" style="max-width:110px;text-align:right" inputmode="numeric" id="pr-${k}-shop" value="${p[k].shop}" aria-label="${pname(k)}">` : rs(p[k].shop)}</td><td class="n">${L.JUGS.has(k) ? (owner ? `<input class="f-in" style="max-width:110px;text-align:right" inputmode="numeric" id="pr-${k}-own" value="${p[k].own}" aria-label="${pname(k)} · ${t('their jug', 'ગ્રાહકનો જગ')}">` : rs(p[k].own)) : '–'}</td></tr>`).join('')}</tbody></table>
-    <p class="hint" style="margin:8px 0 0">${t('Changing a price never changes old sales.', 'ભાવ બદલવાથી જૂના વેચાણ બદલાતા નથી.')}</p>
-    ${owner ? `<div class="actions"><button class="btn pri" data-a="savePrices">${t('Save prices', 'ભાવ સાચવો')}</button></div>` : ''}</section>
+  <section class="card"><b>${t('Products and prices', 'વસ્તુ અને ભાવ')}</b>${owner ? `<p class="hint" style="margin:4px 0 0">${t('Tap one to change its name or price.', 'નામ કે ભાવ બદલવા તેના પર દબાવો.')}</p>` : ''}<ul class="rows">
+    ${products().map(k => { const row = two(esc(pname(k)), p[k].off ? t('not sold now', 'હમણાં વેચાતું નથી') : L.isJug(k) ? `${t('in their own jug', 'ગ્રાહકના જગમાં')} ${rs(p[k].own ?? p[k].shop)}` : t('does not come back', 'પાછું આવતું નથી')) + `<b>${rs(p[k].shop)}${owner ? ' ›' : ''}</b>`;
+      return `<li>${owner ? `<button class="row" data-a="product" data-id="${esc(k)}">${row}</button>` : `<div class="row">${row}</div>`}</li>`; }).join('')}</ul>
+    ${owner ? `<div class="acts" style="margin:10px 0 0"><button class="btn sm" data-a="product" data-kind="j">+ ${t('Jug that comes back', 'પાછો આવતો જગ')}</button><button class="btn sm" data-a="product" data-kind="o">+ ${t('Other item', 'બીજી વસ્તુ')}</button></div>` : ''}</section>
   <section class="card"><ul class="rows">
+    <li><div class="row">${two(t("Shop's name", 'દુકાનનું નામ'), esc(shopName()))}${owner ? `<button class="btn sm" data-a="shop">${t('Change', 'બદલો')}</button>` : ''}</div></li>
     <li><div class="row"><span>${t('Jugs the shop owns', 'દુકાનના કુલ જગ')}<span class="sub">${cnt.atShop} ${t('at shop', 'દુકાનમાં')} · ${cnt.out} ${t('out', 'બહાર')}</span></span><span class="pills"><b style="font-size:20px">${cnt.owned}</b>${owner ? `<button class="btn sm" data-a="stock" data-v="1">+ ${t('Add', 'ઉમેરો')}</button><button class="btn sm" data-a="stock" data-v="-1">− ${t('Remove', 'ઓછા')}</button>` : ''}</span></div></li>
     ${owner ? `<li><button class="row" data-a="opening">${two(t('Opening balance for a customer', 'ગ્રાહકનો શરૂઆતનો હિસાબ'), t('Jugs and money already out before using this app', 'એપ પહેલાં બહાર ગયેલા જગ અને બાકી પૈસા'))}<span class="pill jug">+</span></button></li>` : ''}
     <li><div class="row">${t('Language', 'ભાષા')}<span>${t('Use the switch at the top', 'ઉપરનું બટન વાપરો')}</span></div></li>
@@ -317,21 +318,36 @@ Object.assign(A, {
       : d.r === 'drivers' ? [driverHead(), driverRows(), t('Drivers', 'ડ્રાઇવર') + ' ' + driverDate(), 2]
       : d.r === 'daybook' ? [bookHead(), bookRows(), t('Day book', 'રોજમેળ'), 1]
       : [entryHead(), entryRows(app.rfrom || day, app.rto || day), t('Entries', 'એન્ટ્રી') + ` ${app.rfrom || day} – ${app.rto || day}`, 6];
-    if (d.f === 'csv') { download(`jabreshwar-${d.r}-${d.r === 'drivers' ? driverDate() : day}.csv`, L.toCSV([head, ...rows])); toast(t('CSV saved. It opens in Excel.', 'CSV સચવાઈ. Excel માં ખૂલશે.')); }
+    if (d.f === 'csv') { download(`register-${d.r}-${d.r === 'drivers' ? driverDate() : day}.csv`, L.toCSV([head, ...rows])); toast(t('CSV saved. It opens in Excel.', 'CSV સચવાઈ. Excel માં ખૂલશે.')); }
     else printDoc(title, rows.length ? table(head, rows, num) : `<p>${t('Nothing to show.', 'બતાવવા કંઈ નથી.')}</p>`);
   },
   backupNow: async () => { await backup.run('tap'); toast(t('Backup saved ✓', 'બેકઅપ સચવાયું ✓')); redraw(); },
   folder: async () => { if (!ownerOnly()) return; try { await backup.chooseFolder(); toast(t('Backup folder set ✓', 'બેકઅપ ફોલ્ડર નક્કી ✓')); redraw(); } catch { /* the user closed the picker */ } },
   restore: () => ownerOnly() && notShared() && document.getElementById('restoreFile').click(),
-  savePrices: async () => {
+  product: async d => { // data-id: change this one; data-kind: add one, j = a jug that comes back, o = sold and gone
     if (!ownerOnly()) return;
-    const next = {};
-    for (const k of L.PRODUCTS) {
-      const shop = document.getElementById(`pr-${k}-shop`).value.trim(), own = document.getElementById(`pr-${k}-own`)?.value.trim();
-      if (!numOk(shop) || (own !== undefined && !numOk(own))) return toast(t('Prices must be whole rupees.', 'ભાવ પૂરા રૂપિયામાં લખો.'));
-      next[k] = own === undefined ? {shop: Number(shop)} : {shop: Number(shop), own: Number(own)};
-    }
-    await setSetting('prices', next); await setSetting('pricesAt', new Date().toISOString()); await app.hooks.afterSave?.(); toast(t('Prices saved', 'ભાવ સચવાયા')); redraw();
+    const k = d.id, p = k ? prices()[k] : {}, jug = k ? L.isJug(k) : d.kind === 'j', was = k ? {name: pname(k, 'en'), gu: p.name ? p.gu : pname(k, 'gu')} : {};
+    const v = await ask({title: k ? pname(k) : jug ? t('Add a jug that comes back', 'પાછો આવતો જગ ઉમેરો') : t('Add another item', 'બીજી વસ્તુ ઉમેરો'),
+      text: k ? t('Old sales keep their price, but show the new name. For a different product, add a new one.', 'જૂના વેચાણનો ભાવ એ જ રહેશે, પણ નામ નવું દેખાશે. બીજી વસ્તુ માટે નવી ઉમેરો.') : jug ? '' : t('Sold and gone: nothing comes back, like a bottle.', 'વેચાઈ ગઈ, પાછી ન આવે, જેમ કે બોટલ.'),
+      fields: [{name: 'name', label: t('Name', 'નામ'), value: was.name}, {name: 'gu', label: t('Name in Gujarati (optional)', 'ગુજરાતીમાં નામ (મરજિયાત)'), value: was.gu},
+        {name: 'shop', label: t('Price ₹', 'ભાવ ₹'), inputmode: 'numeric', value: p.shop}, ...(jug ? [{name: 'own', label: t("Price in the customer's own jug ₹", 'ગ્રાહકના પોતાના જગમાં ભાવ ₹'), inputmode: 'numeric', value: p.own ?? p.shop}] : []),
+        ...(k ? [{name: 'off', label: t('Sell it now?', 'હમણાં વેચવું છે?'), options: [['', t('Yes', 'હા')], ['1', t('No, hide it', 'ના, છુપાવો')]], value: p.off ? '1' : ''}] : [])],
+      check: x => !x.name.trim() ? t('Write the name.', 'નામ લખો.') : products().some(o => o !== k && pname(o, 'en').toLowerCase() === x.name.trim().toLowerCase()) ? t('There is already a product with this name.', 'આ નામની વસ્તુ પહેલેથી છે.')
+        : !numOk(x.shop) || (jug && !numOk(x.own)) ? t('Prices must be whole rupees.', 'ભાવ પૂરા રૂપિયામાં લખો.') : x.off && !sold().some(o => o !== k) ? t('Keep at least one product.', 'ઓછામાં ઓછી એક વસ્તુ રાખો.') : ''});
+    if (!v) return;
+    const name = v.name.trim(), gu = v.gu.trim(), upd = stamp(app.db.settings.pricesAt);
+    await saveShared({pricesAt: upd, prices: {[k || `${d.kind}-${Date.now().toString(36)}${uid().slice(0, 4)}`]: {shop: Number(v.shop), ...(jug ? {own: Number(v.own)} : {}),
+      ...(p.name || name !== was.name || gu !== was.gu ? {name, gu} : {}), ...(v.off ? {off: true} : {}), upd}}}); // a built-in name that was not touched keeps its own words for one and many
+    toast(t('Saved', 'સચવાયું')); redraw();
+  },
+  shop: async () => {
+    if (!ownerOnly()) return;
+    const s = app.db.settings.shop ?? {name: 'Jabreshwar Jaldhara', gu: 'જબરેશ્વર જળધારા'};
+    const v = await ask({title: t("Shop's name", 'દુકાનનું નામ'), text: t('Shown at the top and on every bill, on all devices.', 'ઉપર અને દરેક બિલ પર, બધા ડિવાઇસમાં દેખાશે.'),
+      fields: [{name: 'name', label: t('Name', 'નામ'), value: s.name}, {name: 'gu', label: t('Name in Gujarati (optional)', 'ગુજરાતીમાં નામ (મરજિયાત)'), value: s.gu}], check: x => x.name.trim() ? '' : t('Write the name.', 'નામ લખો.')});
+    if (!v) return;
+    await saveShared({shop: {name: v.name.trim(), gu: v.gu.trim(), upd: stamp(app.db.settings.shop?.upd)}});
+    toast(t('Saved', 'સચવાયું')); redraw();
   },
   stock: async d => {
     if (!ownerOnly()) return;
@@ -395,7 +411,7 @@ Object.assign(A, {
   },
   gCut: async () => {
     if (!ownerOnly() || !await confirmAsk(t('Disconnect all devices?', 'બધા ડિવાઇસ કાઢવા છે?'), t('For a lost phone, or when someone leaves. Every device must choose the Google account again, this one now. No entry is lost.<br><br>Lost phone? Also <a href="https://myaccount.google.com/device-activity" target="_blank" rel="noopener">sign it out of Google</a>.', 'ફોન ખોવાય કે કોઈ કામ છોડે ત્યારે. દરેક ડિવાઇસે Google એકાઉન્ટ ફરી પસંદ કરવું પડશે, આ ડિવાઇસે હમણાં જ. કોઈ એન્ટ્રી જતી નથી.<br><br>ફોન ખોવાયો છે? <a href="https://myaccount.google.com/device-activity" target="_blank" rel="noopener">તેને Google માંથી પણ સાઇન આઉટ કરો</a>.'), t('Disconnect all', 'બધા કાઢો'), true)) return;
-    try { await cloud.cutOff(); } catch (x) { toast(cloudMsg(x.code)); }
+    try { await cloud.cutOff(); } catch { toast(t('No device was disconnected. Check the internet, then press it again.', 'કોઈ ડિવાઇસ કાઢ્યું નથી. ઇન્ટરનેટ ચકાસો, પછી ફરી દબાવો.')); }
   },
   gOff: async () => {
     if (!ownerOnly() || !await confirmAsk(t('Disconnect Google?', 'Google નું જોડાણ કાઢવું છે?'), t('This device keeps everything it has, but stops sending and receiving entries.', 'આ ડિવાઇસ પર બધું રહેશે, પણ એન્ટ્રી મોકલવાનું અને મેળવવાનું બંધ થશે.'), t('Disconnect', 'જોડાણ કાઢો'), true)) return;
@@ -419,7 +435,7 @@ Object.assign(IN, {
     const file = el.files[0]; el.value = '';
     if (!file || !ownerOnly()) return;
     let r;
-    try { r = await backup.readFile(file); } catch { return toast(t('This is not a Jabreshwar Jaldhara backup file. Nothing was changed.', 'આ જબરેશ્વર જળધારાની બેકઅપ ફાઇલ નથી. કંઈ બદલાયું નથી.')); }
+    try { r = await backup.readFile(file); } catch { return toast(t('This is not a backup file of this app. Nothing was changed.', 'આ એપની બેકઅપ ફાઇલ નથી. કંઈ બદલાયું નથી.')); }
     await confirmRestore(r.data);
   },
 });

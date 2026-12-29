@@ -49,6 +49,7 @@ export async function reload(){
   app.last = STORES.flatMap(s => raw[s]).reduce((m, r) => r.dev === raw.settings.device && r.upd > m ? r.upd : m, app.last);
   if (app.F?.cust) app.F.cust = app.db.alias(app.F.cust); // the customer may have been joined with an earlier one
   if (app.screen === 'customer') app.arg = app.db.alias(app.arg);
+  app.hooks.name?.(); // the shop's name may have been changed on another device
 }
 // Records changed underneath the screen: another window saved, or another device's entries came in.
 export async function refresh(){
@@ -56,7 +57,7 @@ export async function refresh(){
   if (!app.user) return;
   const u = app.db.settings.users?.find(x => x.id === app.user.id);
   if ((!u || u.off) && kept(localStorage)?.id === app.user.id) localStorage.removeItem('jj-user'); // blocked: Allow again must ask for the password
-  if (!u || u.off || u.hash !== app.user.hash) { sessionStorage.removeItem('jj-user'); return location.reload(); } // the password was changed: on another device it is asked for, in another window here it is not
+  if (!u || u.off || ![app.user.hash, app.newHash].includes(u.hash)) { sessionStorage.removeItem('jj-user'); return location.reload(); } // the password was changed: on another device it is asked for, in another window here it is not
   app.user = u;
   const typing = document.activeElement?.matches('input, select') || document.getElementById('dlg').open;
   if (!typing && ['home', 'customer', 'bookings', 'accounts'].includes(app.screen)) redraw();
@@ -78,11 +79,15 @@ export async function commit(storeName, rec){
   return rec;
 }
 export async function setSetting(key, value){ await store.setSetting(key, value); writes++; app.db.settings[key] = value; }
-// Users are shared between devices one by one: merged into the stored list, so a user who has just arrived from another device is kept.
-export async function saveUser(u){
-  const rec = {...u, upd: stamp(app.db.settings.users?.find(x => x.id === u.id)?.upd)};
-  await store.mergeIn([{data: {settings: {users: [rec]}}}]);
+// Settings every device shares are merged into the stored ones, so what has just arrived from another device is kept.
+export async function saveShared(settings){
+  await store.mergeIn([{data: {settings}}]);
   await reload();
   await saved();
+}
+export async function saveUser(u){
+  const rec = {...u, upd: stamp(app.db.settings.users?.find(x => x.id === u.id)?.upd)};
+  if (rec.id === app.user?.id) app.newHash = rec.hash; // this person's own new password: an entry arriving at this moment must not sign them out
+  await saveShared({users: [rec]});
   return rec;
 }

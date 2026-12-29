@@ -3,17 +3,17 @@ import * as backup from './backup.js';
 import * as cloud from './cloud.js';
 import { DEFAULT_PRICES, dayKey } from './ledger.js';
 import { app, S, A, IN, go, redraw, reload, refresh, uid, commit, setSetting, saveUser, chan, isOwner, remember, remembered } from './state.js';
-import { t, lang, setLang, fmtLong, fmtWhen, itemsText } from './i18n.js';
+import { t, lang, setLang, fmtLong, fmtWhen, itemsText, shopName } from './i18n.js';
 import { ic, esc, toast } from './ui.js';
 import { hashPassword, verify, recoveryCode } from './auth.js';
 import { cust } from './flow.js';
 import { cloudMsg } from './screens.js';
 
 const NAV = [['home', 'home', 'Home', 'હોમ'], ['customers', 'users', 'Customers', 'ગ્રાહકો'], ['bookings', 'book', 'Bookings', 'બુકિંગ'], ['accounts', 'ledger', 'Accounts', 'હિસાબ'], ['settings', 'sliders', 'Settings', 'સેટિંગ']];
+app.hooks.name = () => { document.title = document.getElementById('shop').textContent = shopName(); };
 function chrome(){
   document.documentElement.lang = lang();
-  document.title = t('Jabreshwar Jaldhara register', 'જબરેશ્વર જળધારા રજિસ્ટર');
-  document.getElementById('shop').textContent = t('Jabreshwar Jaldhara', 'જબરેશ્વર જળધારા');
+  if (app.db) app.hooks.name();
   document.getElementById('date').textContent = fmtLong(new Date()) + (app.user ? ' · ' + app.user.name : '');
   const sw = document.getElementById('lang');
   sw.setAttribute('aria-checked', lang() === 'gu');
@@ -27,16 +27,16 @@ function chrome(){
 const field = (id, label, type = 'text', extra = '') => `<label for="${id}">${label}</label><input id="${id}" type="${type}" autocomplete="off" ${extra}>`;
 const val = id => document.getElementById(id).value;
 const ferr = m => { document.getElementById('ferr').textContent = m; };
-S.welcome = () => `<div class="center card"><h1>${t('Welcome to Jabreshwar Jaldhara', 'જબરેશ્વર જળધારામાં સ્વાગત છે')}</h1>
+S.welcome = () => `<div class="center card"><h1>${t('Welcome', 'સ્વાગત છે')}</h1>
   <p class="hint">${t('Is the shop already using this app?', 'દુકાનમાં આ એપ પહેલેથી વપરાય છે?')}</p>
   <button class="btn pri wide" data-a="join">${ic('cloud')} ${t("Yes, open the shop's register", 'હા, દુકાનનું રજિસ્ટર ખોલો')}</button>
   <p class="hint" style="margin:6px 0 16px">${t("Choose the same Google account the shop already uses.", 'દુકાન જે Google એકાઉન્ટ વાપરે છે તે જ પસંદ કરો.')}</p>
   <button class="btn wide" data-go="setup">${t('No, start a new register', 'ના, નવું રજિસ્ટર શરૂ કરો')}</button>
   <p class="hint" style="margin:6px 0 0">${t('Only once, for the owner.', 'ફક્ત એક જ વાર, માલિક માટે.')}</p>
   <div class="ferr" id="ferr" role="alert"></div></div>`;
-S.setup = () => `<div class="center card form"><h1>${t('Welcome to Jabreshwar Jaldhara', 'જબરેશ્વર જળધારામાં સ્વાગત છે')}</h1>
-  <p class="hint">${t('First time on this device. Create the owner\'s sign-in and say how many jugs the shop owns.', 'આ ડિવાઇસ પર પહેલી વાર. માલિકનું લોગિન બનાવો અને દુકાનના કુલ જગ લખો.')}</p>
-  ${field('s-name', t('Owner\'s name', 'માલિકનું નામ'))}${field('s-id', t('User ID', 'યુઝર ID'))}
+S.setup = () => `<div class="center card form"><h1>${t('Start a new register', 'નવું રજિસ્ટર શરૂ કરો')}</h1>
+  <p class="hint">${t('Name the shop, create the owner\'s sign-in and say how many jugs the shop owns.', 'દુકાનનું નામ લખો, માલિકનું લોગિન બનાવો અને દુકાનના કુલ જગ લખો.')}</p>
+  ${field('s-shop', t('Shop\'s name, as on the bill', 'દુકાનનું નામ, બિલ પર હોય તેવું'))}${field('s-name', t('Owner\'s name', 'માલિકનું નામ'))}${field('s-id', t('User ID', 'યુઝર ID'))}
   ${field('s-pw', t('Password (at least 6)', 'પાસવર્ડ (ઓછામાં ઓછા 6)'), 'password')}${field('s-pw2', t('Password again', 'પાસવર્ડ ફરી'), 'password')}
   ${field('s-jugs', t('How many jugs does the shop own?', 'દુકાન પાસે કુલ કેટલા જગ છે?'), 'text', 'inputmode="numeric"')}
   <div class="ferr" id="ferr" role="alert"></div><div class="actions"><button class="btn pri" data-a="setup">${t('Create', 'બનાવો')}</button></div></div>`;
@@ -55,7 +55,8 @@ S.forgot = () => `<div class="center card form"><h1>${t('Set a new owner passwor
 
 Object.assign(A, {
   setup: async () => {
-    const name = val('s-name').trim(), id = val('s-id').trim(), pw = val('s-pw'), jugs = val('s-jugs').trim();
+    const shop = val('s-shop').trim(), name = val('s-name').trim(), id = val('s-id').trim(), pw = val('s-pw'), jugs = val('s-jugs').trim();
+    if (!shop) return ferr(t("Type the shop's name.", 'દુકાનનું નામ લખો.'));
     if (!name || !id) return ferr(t('Fill in the name and user ID.', 'નામ અને યુઝર ID લખો.'));
     if (pw.length < 6) return ferr(t('Password needs at least 6 characters.', 'પાસવર્ડમાં ઓછામાં ઓછા 6 અક્ષર.'));
     if (pw !== val('s-pw2')) return ferr(t('The two passwords differ.', 'બંને પાસવર્ડ અલગ છે.'));
@@ -64,6 +65,7 @@ Object.assign(A, {
     await setSetting('reg', uid());
     await setSetting('recovery', await hashPassword(code));
     await setSetting('prices', DEFAULT_PRICES); await setSetting('pricesAt', new Date().toISOString());
+    await setSetting('shop', {name: shop, gu: '', upd: new Date().toISOString()});
     const user = await saveUser({id, name, role: 'owner', ...(await hashPassword(pw))});
     remember(user);
     if (Number(jugs)) await commit('stock', {id: uid(), delta: Number(jugs), reason: t('Opening count', 'શરૂઆતની ગણતરી')});
@@ -112,7 +114,7 @@ function tick(){
     if (b.status !== 'open' || new Date(b.remind) > now || notified.has(b.id)) continue;
     notified.add(b.id);
     if ('Notification' in window && Notification.permission === 'granted')
-      navigator.serviceWorker?.ready.then(r => r.showNotification(t('Jabreshwar Jaldhara: delivery', 'જબરેશ્વર જળધારા: ડિલિવરી'), {body: `${cust(b.customerId)?.name ?? ''} · ${fmtWhen(b.due)} · ${itemsText(Object.entries(b.qty).map(([p, qty]) => ({p, qty})))}`})).catch(() => {}); // the way phones accept too
+      navigator.serviceWorker?.ready.then(r => r.showNotification(`${shopName()}: ${t('delivery', 'ડિલિવરી')}`, {body: `${cust(b.customerId)?.name ?? ''} · ${fmtWhen(b.due)} · ${itemsText(Object.entries(b.qty).map(([p, qty]) => ({p, qty})))}`})).catch(() => {}); // the way phones accept too
     if (app.screen === 'home') redraw();
   }
 }

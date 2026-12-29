@@ -1,6 +1,6 @@
 {
-  "name": "Jabreshwar Jaldhara Register",
-  "short_name": "Jaldhara",
+  "name": "Jug Register",
+  "short_name": "Jug Register",
   "description": "Offline jug and money register",
   "start_url": "./",
   "scope": "./",

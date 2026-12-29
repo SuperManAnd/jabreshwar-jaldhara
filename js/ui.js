@@ -1,5 +1,5 @@
 // Small shared pieces: icons, escaping, pills, toast, dialogs, print and file download.
-import { t, rs } from './i18n.js';
+import { t, rs, shopName } from './i18n.js';
 
 const I = {
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
@@ -66,7 +66,7 @@ export const confirmAsk = (title, text, ok, danger = false) => ask({title, text,
 
 export function printDoc(title, html, when = new Date().toLocaleString()){
   const p = document.getElementById('print');
-  p.innerHTML = `<h1>${esc(title)}</h1><p>${t('Jabreshwar Jaldhara', 'જબરેશ્વર જળધારા')} · ${esc(when)}</p>${html}`;
+  p.innerHTML = `<h1>${esc(title)}</h1><p>${esc(shopName())} · ${esc(when)}</p>${html}`;
   window.print();
 }
 export function download(name, text, type = 'text/csv;charset=utf-8'){

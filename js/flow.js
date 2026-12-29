@@ -22,7 +22,12 @@ const HINT = {
 const REMIND = [['2', 'Two hours before', '2 કલાક પહેલાં'], ['eve', 'Evening before', 'આગલી સાંજે'], ['0', 'At the time', 'સમયે']];
 
 // ---- helpers shared with the screens ----
-export const prices = () => app.db.settings.prices || L.DEFAULT_PRICES;
+export const prices = () => ({...L.DEFAULT_PRICES, ...app.db.settings.prices});
+// The four every shop starts with, then its own in the order they were added (their id starts with the time).
+const rank = k => L.PRODUCTS.includes(k) ? String(L.PRODUCTS.indexOf(k)) : k.slice(2);
+export const products = () => Object.keys(prices()).sort((a, b) => rank(a) < rank(b) ? -1 : 1);
+// What can be sold now, and whatever is already in this entry, for example booked before the owner stopped selling it.
+export const sold = (q = {}) => { const p = prices(); return [...new Set([...products(), ...Object.keys(q)])].filter(k => q[k] || (p[k] && !p[k].off)); };
 export const placesOf = cid => app.db.places.filter(p => p.customerId === cid);
 export const placeName = pid => pid ? (app.db.places.find(p => p.id === pid)?.name ?? '?') : t('Usual account', 'રોજનો હિસાબ');
 export const cust = id => app.db.customers.find(c => c.id === id);
@@ -36,7 +41,7 @@ export function remindAt(dueIso, k){
 const localInput = d => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 
 export function startFlow(flow, customerId, booking){
-  const F = app.F = {flow, i: 0, cust: customerId || null, place: null, q: {cj: 0, nj: 0, cb: 0, nb: 0}, own: {cj: false, nj: false}, rate: {},
+  const F = app.F = {flow, i: 0, cust: customerId || null, place: null, q: {}, own: {}, rate: {},
     back: 0, paid: '', method: 'cash', when: localInput(new Date(Date.now() + 864e5)), remind: '2', note: '', bookingId: null, newc: false, newp: false, busy: false,
     driver: null, // must be answered when the shop has drivers: a forgotten tap would put a driver's cash on the shop
     // one id per flow: a retry after an error overwrites instead of adding a second entry;
@@ -47,12 +52,13 @@ export function startFlow(flow, customerId, booking){
   go('flow');
 }
 
-const rateOf = k => app.F.rate[k] ?? (L.JUGS.has(k) && app.F.own[k] ? prices()[k].own : prices()[k].shop);
+const rateOf = k => { const p = prices()[k] ?? {shop: 0}; return app.F.rate[k] ?? (L.isJug(k) && app.F.own[k] ? p.own ?? p.shop : p.shop); };
+const lastSold = () => { const now = sold(); return L.lastLines(app.db, app.F.cust).filter(l => now.includes(l.p)); };
 const scope = () => L.balances(app.db).get(L.scopeKey(app.F.cust, app.F.place)) ?? {jugs: 0, due: 0, open: []};
 function entry(){
   const F = app.F, paid = F.flow === 'back' || F.paid === '' ? 0 : Number(F.paid);
   return {kind: 'visit', customerId: F.cust, placeId: F.place || '',
-    lines: F.flow === 'give' ? L.PRODUCTS.filter(k => F.q[k]).map(k => ({p: k, own: L.JUGS.has(k) && F.own[k], qty: F.q[k], rate: rateOf(k)})) : [],
+    lines: F.flow === 'give' ? sold(F.q).filter(k => F.q[k]).map(k => ({p: k, own: L.isJug(k) && !!F.own[k], qty: F.q[k], rate: rateOf(k)})) : [],
     back: F.flow === 'pay' ? 0 : F.back, paid, method: paid ? F.method : '', note: '', ...(F.driver ? {driver: F.driver} : {}), ...(F.bookingId ? {bookingId: F.bookingId} : {})};
 }
 const noWho = () => app.F.driver === null && drivers().length > 0;
@@ -127,12 +133,12 @@ const STEP = {
         : `<button class="btn sm" data-a="newp">+ ${t('New event or place (e.g. a wedding)', 'નવો પ્રસંગ કે જગ્યા (જેમ કે લગ્ન)')}</button>`}`;
   },
   what(){
-    const F = app.F, last = L.lastLines(app.db, F.cust);
-    return `<div class="tiles">${L.PRODUCTS.map(k => { const jug = L.JUGS.has(k); return `<div class="tile ${F.q[k] ? 'has' : ''}">
-      <div class="top">${ic(jug ? 'jug' : 'bottle')}${pname(k)}</div>
-      <div class="price"><button class="price-btn" data-a="rate" data-k="${k}" aria-label="${t('Change the price for this sale', 'આ વેચાણનો ભાવ બદલો')}">${rs(rateOf(k))}</button> ${k[0] === 'c' ? ic('cold', sm) : ''}</div>
-      ${counter(k, F.q[k], pname(k))}
-      ${jug ? `<div class="seg" role="group" aria-label="${t('Whose jug?', 'કોનો જગ?')}"><button data-a="own" data-k="${k}" data-v="0" aria-pressed="${!F.own[k]}">${t('Our jug', 'અમારો')}</button><button data-a="own" data-k="${k}" data-v="1" aria-pressed="${F.own[k]}">${t('Their jug', 'ગ્રાહકનો')}</button></div>` : ''}
+    const F = app.F, last = lastSold();
+    return `<div class="tiles">${sold(F.q).map(k => { const jug = L.isJug(k); return `<div class="tile ${F.q[k] ? 'has' : ''}">
+      <div class="top">${ic(jug ? 'jug' : 'bottle')}${esc(pname(k))}</div>
+      <div class="price"><button class="price-btn" data-a="rate" data-k="${k}" aria-label="${t('Change the price for this sale', 'આ વેચાણનો ભાવ બદલો')}">${rs(rateOf(k))}</button> ${k[0] === 'c' && !prices()[k].name ? ic('cold', sm) : ''}</div>
+      ${counter(k, F.q[k] || 0, pname(k))}
+      ${jug ? `<div class="seg" role="group" aria-label="${t('Whose jug?', 'કોનો જગ?')}"><button data-a="own" data-k="${k}" data-v="0" aria-pressed="${!F.own[k]}">${t('Our jug', 'અમારો')}</button><button data-a="own" data-k="${k}" data-v="1" aria-pressed="${!!F.own[k]}">${t('Their jug', 'ગ્રાહકનો')}</button></div>` : ''}
       </div>`; }).join('')}</div>
       ${last.length ? `<div class="quick"><button class="btn sm" data-a="last">${t('Same as last time', 'છેલ્લી વાર જેવું')} (${esc(itemsText(last))})</button></div>` : ''}
       <div class="total"><span>${t('Total', 'કુલ')}</span><span>${rs(L.entryTotals(entry()).charge)}</span></div>`;
@@ -148,8 +154,8 @@ const STEP = {
       <div class="info">${t(`${name} has ${s.jugs} of our jugs (${where})`, `${name} પાસે ${s.jugs} અમારા જગ (${where})`)}</div></div>`; },
   payonly(){ const s = scope(); return moneyBlock(s.due, s); },
   bookwhat(){
-    const F = app.F;
-    return `<div class="tiles">${['cj', 'nj'].map(k => `<div class="tile ${F.q[k] ? 'has' : ''}"><div class="top">${ic('jug')}${pname(k)}</div>${counter(k, F.q[k], pname(k))}</div>`).join('')}</div>
+    const F = app.F, all = sold(F.q), jugs = all.filter(L.isJug);
+    return `<div class="tiles">${(jugs.length ? jugs : all).map(k => `<div class="tile ${F.q[k] ? 'has' : ''}"><div class="top">${ic(L.isJug(k) ? 'jug' : 'bottle')}${esc(pname(k))}</div>${counter(k, F.q[k] || 0, pname(k))}</div>`).join('')}</div>
       <label class="f" for="bw">${t('Delivery date and time', 'ક્યારે જોઈએ?')}</label><input id="bw" data-in="when" class="big-in" type="datetime-local" value="${esc(F.when)}">
       <label class="f">${t('Remind me', 'યાદ ક્યારે કરાવું?')}</label>
       <div class="seg lg" role="group">${REMIND.map(([v, e, g]) => `<button data-a="remind" data-v="${v}" aria-pressed="${F.remind === v}">${t(e, g)}</button>`).join('')}</div>
@@ -231,8 +237,8 @@ Object.assign(A, {
     if (d.where === 'flow') { F().newc = false; F().cust = c.id; F().place = ''; redraw(); toast(t('Customer saved', 'ગ્રાહક સચવાયો')); }
     else go('customer', c.id);
   },
-  inc: d => { d.k === 'back' ? F().back++ : F().q[d.k]++; redraw(); },
-  dec: d => { if (d.k === 'back') F().back = Math.max(0, F().back - 1); else F().q[d.k] = Math.max(0, F().q[d.k] - 1); redraw(); },
+  inc: d => { d.k === 'back' ? F().back++ : F().q[d.k] = (F().q[d.k] || 0) + 1; redraw(); },
+  dec: d => { if (d.k === 'back') F().back = Math.max(0, F().back - 1); else F().q[d.k] = Math.max(0, (F().q[d.k] || 0) - 1); redraw(); },
   own: d => { F().own[d.k] = d.v === '1'; delete F().rate[d.k]; redraw(); },
   rate: async d => {
     const v = await ask({title: t(`Price for this sale: ${pname(d.k)}`, `આ વેચાણનો ભાવ: ${pname(d.k)}`), text: t('Only this sale changes. Prices for every sale are in Settings.', 'ફક્ત આ વેચાણ બદલાશે. બધાના ભાવ સેટિંગમાં છે.'),
@@ -240,9 +246,8 @@ Object.assign(A, {
     if (v) { F().rate[d.k] = Number(v.rate.trim()); redraw(); }
   },
   last: () => {
-    const last = L.lastLines(app.db, F().cust);
-    Object.keys(F().q).forEach(k => F().q[k] = 0); F().rate = {};
-    for (const l of last) { F().q[l.p] += l.qty; if (L.JUGS.has(l.p)) F().own[l.p] = l.own; }
+    F().q = {}; F().rate = {};
+    for (const l of lastSold()) { F().q[l.p] = (F().q[l.p] || 0) + l.qty; if (L.isJug(l.p)) F().own[l.p] = l.own; }
     toast(t("Filled like last time, at today's price", 'છેલ્લી વાર જેવું ભર્યું, આજના ભાવે')); redraw();
   },
   paidq: d => { F().paid = d.v; redraw(); },

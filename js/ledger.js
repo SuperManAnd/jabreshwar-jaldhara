@@ -3,8 +3,11 @@
 // Jugs owed and money owed are always computed separately, per scope (customer + place).
 
 export const APP = 'jabreshwar-jaldhara-register';
-export const PRODUCTS = ['cj', 'nj', 'cb', 'nb']; // cold jug, normal jug, cold bottle, normal bottle
-export const JUGS = new Set(['cj', 'nj']);
+export const PRODUCTS = ['cj', 'nj', 'cb', 'nb']; // every shop starts with these: cold jug, normal jug, cold bottle, normal bottle
+// The products a shop adds itself have the ids j-… (a jug that comes back) or o-… (sold and gone). Being part of the id,
+// this can never change later, so the jugs counted in old entries always stay right.
+const isProduct = p => typeof p === 'string' && (PRODUCTS.includes(p) || /^[jo]-[a-z0-9]{1,40}$/.test(p));
+export const isJug = p => p === 'cj' || p === 'nj' || p.startsWith('j-');
 export const STORES = ['customers', 'places', 'entries', 'voids', 'stock', 'bookings'];
 export const DEFAULT_PRICES = {cj: {shop: 25, own: 22}, nj: {shop: 20, own: 18}, cb: {shop: 20}, nb: {shop: 15}};
 
@@ -30,7 +33,7 @@ export function entryTotals(e){
   if (e.kind === 'opening') { charge = e.openDue || 0; out = e.openJugs || 0; }
   for (const l of e.lines || []) {
     charge += l.qty * l.rate;
-    if (JUGS.has(l.p)) { sold += l.qty; if (!l.own) out += l.qty; }
+    if (isJug(l.p)) { sold += l.qty; if (!l.own) out += l.qty; }
   }
   return {charge, out, sold, back: e.back || 0, paid: e.paid || 0};
 }
@@ -77,7 +80,7 @@ export function shopCounts(db, until){
 export function validateEntry(db, e){
   if (!db.customers.some(c => c.id === e.customerId)) return {code: 'customer'};
   const whole = v => Number.isInteger(v) && v >= 0;
-  for (const l of e.lines || []) if (!PRODUCTS.includes(l.p) || !whole(l.qty) || !whole(l.rate)) return {code: 'badNumber'};
+  for (const l of e.lines || []) if (!isProduct(l.p) || !whole(l.qty) || !whole(l.rate)) return {code: 'badNumber'};
   if (!whole(e.back ?? 0) || !whole(e.paid ?? 0)) return {code: 'badNumber'};
   if (e.kind === 'opening') return whole(e.openJugs ?? 0) && whole(e.openDue ?? 0) ? null : {code: 'badNumber'};
   const t = entryTotals(e);
@@ -194,15 +197,16 @@ const VALID = {
   customers: r => isStr(r.id) && isStr(r.name) && /^[6-9]\d{9}$/.test(r.mobile) && optStr(r.email) && optStr(r.joined) && typeof r.regular === 'boolean',
   places: r => isStr(r.id) && isStr(r.customerId) && isStr(r.name),
   entries: r => isStr(r.id) && isDate(r.at) && ['visit', 'opening'].includes(r.kind) && isStr(r.customerId) && optStr(r.placeId) && optStr(r.note) && optStr(r.driver)
-    && Array.isArray(r.lines) && r.lines.every(l => PRODUCTS.includes(l.p) && typeof l.own === 'boolean' && isInt(l.qty) && isInt(l.rate))
+    && Array.isArray(r.lines) && r.lines.every(l => isProduct(l.p) && typeof l.own === 'boolean' && isInt(l.qty) && isInt(l.rate))
     && optInt(r.back) && optInt(r.paid) && optInt(r.openJugs) && optInt(r.openDue) && [undefined, '', 'cash', 'upi'].includes(r.method),
   voids: r => isStr(r.id) && isStr(r.entryId) && isStr(r.reason),
   stock: r => isStr(r.id) && isDate(r.at) && Number.isInteger(r.delta) && isStr(r.reason) && optStr(r.customerId) && optStr(r.placeId),
   bookings: r => isStr(r.id) && isStr(r.customerId) && optStr(r.placeId) && isDate(r.due) && isDate(r.remind) && optStr(r.note) && optStr(r.remindKind)
-    && ['open', 'done', 'cancelled'].includes(r.status) && r.qty !== null && typeof r.qty === 'object' && Object.entries(r.qty).every(([k, v]) => PRODUCTS.includes(k) && isInt(v)),
+    && ['open', 'done', 'cancelled'].includes(r.status) && r.qty !== null && typeof r.qty === 'object' && Object.entries(r.qty).every(([k, v]) => isProduct(k) && isInt(v)),
 };
 export const validRecords = d => STORES.every(s => d[s] === undefined || (Array.isArray(d[s]) && d[s].every(r => r !== null && typeof r === 'object' && common(r) && VALID[s](r))));
-export const validSettings = s => s !== null && typeof s === 'object' && optStr(s.reg) && optStamp(s.pricesAt || undefined) && (s.prices === undefined || (typeof s.prices === 'object' && s.prices !== null && Object.entries(s.prices).every(([k, p]) => PRODUCTS.includes(k) && isInt(p?.shop) && optInt(p.own))))
+export const validSettings = s => s !== null && typeof s === 'object' && optStr(s.reg) && optStamp(s.pricesAt || undefined) && (s.prices === undefined || (typeof s.prices === 'object' && s.prices !== null && Object.entries(s.prices).every(([k, p]) => isProduct(k) && isInt(p?.shop) && optInt(p.own) && optStr(p.name) && optStr(p.gu) && optStamp(p.upd) && [undefined, true, false].includes(p.off))))
+  && (s.shop === undefined || (isStr(s.shop?.name) && optStr(s.shop.gu) && isStr(s.shop.upd) && optStamp(s.shop.upd)))
   && Array.isArray(s.users) && s.users.every(u => isStr(u.id) && ['owner', 'staff', 'driver'].includes(u.role) && optStr(u.name) && optStr(u.salt) && optStr(u.hash) && optStamp(u.upd) && optStamp(u.offAt) && [undefined, true, false].includes(u.off));
 export function readBackup(obj){
   const d = obj && obj.app === APP && obj.version === 1 && obj.data;
