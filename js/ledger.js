@@ -207,6 +207,7 @@ const VALID = {
 export const validRecords = d => STORES.every(s => d[s] === undefined || (Array.isArray(d[s]) && d[s].every(r => r !== null && typeof r === 'object' && common(r) && VALID[s](r))));
 export const validSettings = s => s !== null && typeof s === 'object' && optStr(s.reg) && optStamp(s.pricesAt || undefined) && (s.prices === undefined || (typeof s.prices === 'object' && s.prices !== null && Object.entries(s.prices).every(([k, p]) => isProduct(k) && isInt(p?.shop) && optInt(p.own) && optStr(p.name) && optStr(p.gu) && optStamp(p.upd) && [undefined, true, false].includes(p.off))))
   && (s.shop === undefined || (isStr(s.shop?.name) && optStr(s.shop.gu) && isStr(s.shop.upd) && optStamp(s.shop.upd)))
+  && (s.saver === undefined || (isStr(s.saver?.dev) && isStr(s.saver.upd) && optStamp(s.saver.upd)))
   && Array.isArray(s.users) && s.users.every(u => isStr(u.id) && ['owner', 'staff', 'driver'].includes(u.role) && optStr(u.name) && optStr(u.salt) && optStr(u.hash) && optStamp(u.upd) && optStamp(u.offAt) && [undefined, true, false].includes(u.off));
 export function readBackup(obj){
   const d = obj && obj.app === APP && obj.version === 1 && obj.data;

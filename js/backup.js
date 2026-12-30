@@ -2,14 +2,19 @@
 // - Inside the app: a copy for each day (newest 14), refreshed after every save.
 // - As a file: on a PC with a chosen folder (e.g. a USB drive), today's file is rewritten after every save, no tap.
 //   A folder inside Google Drive (Drive for desktop) puts it in the owner's Drive. Without a folder, one file is downloaded
-//   on the first open of each day, except on phones that share the register: there the computer keeps the files.
+//   on the first open of each day, except on a phone or tablet that shares the register with a device that already makes them.
 import * as store from './store.js';
 import { makeBackup, readBackup, summary, dayKey } from './ledger.js';
-import { app, setSetting, reload, uid } from './state.js';
+import { stamp } from './merge.js';
+import { app, setSetting, saveShared, reload, uid } from './state.js';
 
 const fname = day => `register-backup-${day}.json`;
-export const canFolder = () => 'showDirectoryPicker' in window;
-export const byComputer = () => !!app.db.settings.cloud?.linked && !app.db.settings.backupDir && (!canFolder() || matchMedia('(pointer: coarse)').matches);
+export const canFolder = () => 'showDirectoryPicker' in window && !matchMedia('(pointer: coarse)').matches; // a phone or tablet has no Google Drive folder to choose
+// True while another device really makes the files: one that has not for 3 days is not counted on, and neither is one whose clock is far ahead.
+export function byOther(){
+  const {cloud, backupDir, device, saver} = app.db.settings;
+  return !!cloud?.linked && !backupDir && !canFolder() && !!saver && saver.dev !== device && Math.abs(Date.now() - Date.parse(saver.upd)) < 3 * 864e5;
+}
 const settings = () => app.db.settings.backup || {};
 const save = patch => setSetting('backup', {...settings(), ...patch});
 
@@ -39,13 +44,23 @@ function toDownloads(json, name){
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+// Tells the other devices, once a day, that this one makes the files.
+async function tell(day){
+  if (settings().toldDay === day) return;
+  await save({toldDay: day});
+  const {device, saver} = app.db.settings;
+  await saveShared({saver: {dev: device, upd: stamp(saver?.upd)}});
+}
 // mode: 'save' after each entry, 'daily' on first open of the day, 'tap' when the user presses Back up now
 export async function run(mode){
   const day = dayKey(new Date()), json = JSON.stringify(makeBackup(app.db));
   await store.snapshot(day, json);
-  if (await toFolder(json, fname(day), mode === 'tap')) return save({lastFileAt: new Date().toISOString(), via: 'folder'});
+  if (await toFolder(json, fname(day), mode === 'tap')) { await save({lastFileAt: new Date().toISOString(), via: 'folder'}); return tell(day); }
   // a download cannot be confirmed (the phone may ask first), so it is reported as "sent to Downloads", not as saved
-  if (mode === 'tap' || (mode === 'daily' && !app.db.settings.backupDir && !byComputer())) { toDownloads(json, fname(day)); return save({lastFileAt: new Date().toISOString(), via: 'download'}); }
+  if (mode === 'tap' || (mode === 'daily' && !app.db.settings.backupDir && !byOther())) {
+    toDownloads(json, fname(day)); await save({lastFileAt: new Date().toISOString(), via: 'download'});
+    if (mode === 'daily') await tell(day); // a single tap is no promise for tomorrow
+  }
 }
 async function checkFolder(){
   const h = app.db.settings.backupDir;

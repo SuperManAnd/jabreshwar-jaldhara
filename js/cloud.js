@@ -53,16 +53,18 @@ async function idToken(){
 }
 // The whole page goes to Google and comes back, because an installed app on an iPhone handles that better than a pop-up.
 function signIn(){
+  if (!navigator.onLine) throw err('offline');
   const w = {state: uid(), nonce: uid()};
   localStorage.setItem(WAITING, JSON.stringify(w));
   location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({client_id: GOOGLE_CLIENT_ID, redirect_uri: here(), response_type: 'id_token', scope: 'openid email', prompt: 'select_account', ...w}));
-  return new Promise(() => {});
+  return new Promise((_, no) => setTimeout(() => no(err('closed')), 30e3)); // still here: Google's page did not open, or was closed again
 }
 // Called at every start: true when this start is the way back from Google.
 export async function returned(){
   const h = new URLSearchParams(location.hash.slice(1)), w = JSON.parse(localStorage.getItem(WAITING));
-  if (!w || h.get('state') !== w.state) return false;
+  if (!h.has('state')) return false;
   localStorage.removeItem(WAITING); history.replaceState(null, '', location.pathname);
+  if (h.get('state') !== w?.state) throw err('closed'); // not the trip this device is waiting for
   const token = h.get('id_token');
   if (!token) throw err('closed');
   if (claims(token).nonce !== w.nonce) throw err('error');
@@ -204,7 +206,7 @@ export async function cutOff(){
   cutting = true; hush(); // this device is refused too from here on, and must not take that for being cut off by someone else
   try { await db('/revokedAt', {}, {method: 'PUT', body: JSON.stringify(NOW)}); } catch (e) { cutting = false; sync(); throw e; }
   await new Promise(r => setTimeout(r, 1500)); // sign-in times are in whole seconds, and the new one must be later
-  return signIn();
+  return signIn().catch(() => {}); // the cut-off itself is done
 }
 export async function disconnect(){
   hush(); id = null; state = ''; await setSetting('cloud', undefined); app.hooks.cloud?.();

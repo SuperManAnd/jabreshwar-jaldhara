@@ -7,7 +7,7 @@ import { t, lang, setLang, fmtLong, fmtWhen, itemsText, shopName } from './i18n.
 import { ic, esc, toast } from './ui.js';
 import { hashPassword, verify, recoveryCode } from './auth.js';
 import { cust } from './flow.js';
-import { cloudMsg } from './screens.js';
+import { cloudFailed, cloudMsg } from './screens.js';
 
 const NAV = [['home', 'home', 'Home', 'હોમ'], ['customers', 'users', 'Customers', 'ગ્રાહકો'], ['bookings', 'book', 'Bookings', 'બુકિંગ'], ['accounts', 'ledger', 'Accounts', 'હિસાબ'], ['settings', 'sliders', 'Settings', 'સેટિંગ']];
 app.hooks.name = () => { document.title = document.getElementById('shop').textContent = shopName(); };
@@ -69,7 +69,6 @@ Object.assign(A, {
     const user = await saveUser({id, name, role: 'owner', ...(await hashPassword(pw))});
     remember(user);
     if (Number(jugs)) await commit('stock', {id: uid(), delta: Number(jugs), reason: t('Opening count', 'શરૂઆતની ગણતરી')});
-    app.persisted = await backup.persist();
     go('code', code);
   },
   codeDone: () => start(),
@@ -99,11 +98,11 @@ let today = dayKey(new Date());
 const notified = new Set();
 async function start(){
   chrome(); go('home');
-  cloud.start();
-  app.persisted = await backup.persist();
+  const synced = cloud.halfway() && isOwner() ? A.gConnect() : cloud.start(); // halfway: back from Google, so finish connecting before anything else
+  backup.persist().then(x => { app.persisted = x; }, () => {}); // not waited for: some browsers ask the user first, or never answer
+  await Promise.race([synced, new Promise(r => setTimeout(r, 10e3))]); // first hear what the other devices entered, and which one makes the backup files
   await backup.daily();
   if (app.screen === 'home') redraw();
-  if (cloud.halfway() && isOwner()) A.gConnect(); // back from Google: finish connecting
 }
 function tick(){
   if (!app.user) return;
@@ -135,15 +134,26 @@ function checkUpdate(){
 }
 A.update = () => app.screen === 'flow' ? toast(t('Finish or cancel this entry first.', 'પહેલાં આ એન્ટ્રી પૂરી કરો કે રદ કરો.')) : location.reload();
 
+// Every button: a second press while it is still working does nothing, and a failure is said instead of leaving the screen as it was.
+async function press(d, b){
+  if (b.working) return;
+  const html = b.innerHTML, slow = b.matches('.center .btn, [data-a="gConnect"]') && setTimeout(() => { b.textContent = t('Please wait…', 'થોડી રાહ જુઓ…'); }, 300); // working out a password or opening Google's page takes seconds on a weak tablet
+  b.working = true;
+  try { await A[d.a](d, b); }
+  catch (x) { console.error(x); (document.getElementById('ferr') ? ferr : toast)(`${t('That did not work. Please try again.', 'આ થયું નહીં. ફરી પ્રયત્ન કરો.')} (${x.name})`); }
+  finally { b.working = false; if (slow) { clearTimeout(slow); b.innerHTML = html; } }
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('button, [data-go]');
   if (!b) return;
   if (b.id === 'lang') { setLang(lang() === 'en' ? 'gu' : 'en'); chrome(); return redraw(); }
   const d = b.dataset;
   if (d.go) { e.preventDefault(); return go(d.go, d.arg); }
-  if (d.a && A[d.a]) { e.preventDefault(); A[d.a](d, b); }
+  if (d.a && A[d.a]) { e.preventDefault(); press(d, b); }
 });
-document.addEventListener('input', e => { const el = e.target; if (el.type !== 'file') IN[el.dataset.in]?.(el); });
+document.addEventListener('input', e => { const el = e.target;
+  if (/numeric|tel/.test(el.inputMode) && /[૦-૯]/.test(el.value)) el.value = el.value.replace(/[૦-૯]/g, c => c.charCodeAt(0) - 0x0AE6); // a Gujarati keyboard types ૪૦ for 40
+  if (el.type !== 'file') IN[el.dataset.in]?.(el); });
 document.addEventListener('change', e => { const el = e.target; if (el.type === 'file') IN[el.dataset.in]?.(el); });
 document.addEventListener('keydown', e => { // Enter in a sign-in field presses its main button
   if (e.key === 'Enter' && e.target.matches('.center input')) document.querySelector('.center .btn.pri')?.click();
@@ -160,7 +170,7 @@ document.addEventListener('keydown', e => { // Enter in a sign-in field presses 
   app.hooks.backupFailed = () => toast(t('Saved. But the backup copy failed: press Back up now in Settings.', 'સચવાયું. પણ બેકઅપ કોપી ન થઈ: સેટિંગમાં "હમણાં બેકઅપ" દબાવો.'));
   if (chan) chan.onmessage = e => { if (e.data !== 'signout') return refresh(); sessionStorage.removeItem('jj-user'); if (app.user) location.reload(); }; // another window saved: work from the same records
   let back = false;
-  try { back = cloud.configured() && await cloud.returned(); } catch (x) { if (!x.code) console.error(x); toast(cloudMsg(x.code)); }
+  try { back = cloud.configured() && await cloud.returned(); } catch (x) { cloudFailed(x); }
   if (!app.db.settings.users?.length) { go(cloud.configured() ? 'welcome' : 'setup'); if (back) document.querySelector('[data-a="join"]').click(); return; }
   app.user = remembered();
   if (!app.user) return go('login');

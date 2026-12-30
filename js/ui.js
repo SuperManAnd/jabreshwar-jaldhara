@@ -33,10 +33,10 @@ export const balPills = ({jugs, due}) =>
   (due ? `<span class="pill money">${rs(due)} ${t('due', 'બાકી')}</span>` : '') +
   (!jugs && !due ? `<span class="pill ok">${t('All clear', 'બધું ચૂકતે')}</span>` : '');
 
-export function toast(m){
+export function toast(m, ms = 3000){
   const el = document.getElementById('toast');
   el.textContent = m; el.classList.remove('hide');
-  clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.add('hide'), 3000);
+  clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.add('hide'), ms);
 }
 
 // A small form in a <dialog>. fields: [{name, label, type, value, inputmode, options:[[value,label]]}]. Resolves to values or null.

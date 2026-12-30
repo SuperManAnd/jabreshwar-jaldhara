@@ -3,7 +3,7 @@
 // A device only ever writes its own versions online, so no device can overwrite another one's entries.
 import { STORES, validRecords, validSettings } from './ledger.js';
 
-export const SHARED = ['users', 'prices', 'pricesAt', 'shop', 'recovery']; // settings every device shares; the rest belong to one device
+export const SHARED = ['users', 'prices', 'pricesAt', 'shop', 'saver', 'recovery']; // settings every device shares; the rest belong to one device
 export const empty = () => ({...Object.fromEntries(STORES.map(s => [s, []])), settings: {}});
 
 const when = r => r.upd ?? r.at ?? '';
@@ -34,6 +34,7 @@ export function mergeSettings(a, b){
     if (later) out.pricesAt = b.pricesAt ?? '';
   }
   if (b.shop && (!a.shop || b.shop.upd > a.shop.upd)) out.shop = b.shop;
+  if (b.saver && (!a.saver || b.saver.upd > a.saver.upd)) out.saver = b.saver; // the device that made the last daily backup file
   if (!a.recovery && b.recovery) out.recovery = b.recovery;
   return out;
 }
@@ -47,7 +48,7 @@ const safe = id => encodeURIComponent(id).replace(/\./g, '%2E'); // the database
 export const keyOf = (dev, s, id = '') => [dev, s, safe(id)].join('~');
 export const pack = (s, r) => JSON.stringify({s, r});
 export const shared = settings => Object.fromEntries(SHARED.filter(k => settings[k] !== undefined).map(k => [k, settings[k]]));
-export const signature = s => JSON.stringify([(s.users ?? []).map(u => u.id + (u.upd ?? '') + (u.offAt ?? '')).sort(), s.pricesAt ?? '', s.shop?.upd ?? '', !!s.recovery]);
+export const signature = s => JSON.stringify([(s.users ?? []).map(u => u.id + (u.upd ?? '') + (u.offAt ?? '')).sort(), s.pricesAt ?? '', s.shop?.upd ?? '', s.saver?.upd ?? '', !!s.recovery]);
 // What this device changed after `since`. Its own changes always carry a later time than the one before (state.js, nextStamp).
 export const outgoing = (raw, dev, since) => STORES.flatMap(s => raw[s].filter(r => r.dev === dev && r.upd > since).map(r => ({key: keyOf(dev, s, r.id), s, r})));
 // The texts come from outside the app, so each one must be exactly what the app writes; anything else is counted as bad and left out.
