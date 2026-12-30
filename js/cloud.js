@@ -206,7 +206,8 @@ export async function cutOff(){
   cutting = true; hush(); // this device is refused too from here on, and must not take that for being cut off by someone else
   try { await db('/revokedAt', {}, {method: 'PUT', body: JSON.stringify(NOW)}); } catch (e) { cutting = false; sync(); throw e; }
   await new Promise(r => setTimeout(r, 1500)); // sign-in times are in whole seconds, and the new one must be later
-  return signIn().catch(() => {}); // the cut-off itself is done
+  // The cut-off is done. If Google's page does not open now, this device is like the others: it shows Connect.
+  try { await signIn(); } catch { cutting = false; id = null; await save({refresh: ''}); show('tap'); }
 }
 export async function disconnect(){
   hush(); id = null; state = ''; await setSetting('cloud', undefined); app.hooks.cloud?.();

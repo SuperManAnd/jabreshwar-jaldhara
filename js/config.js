@@ -1,5 +1,5 @@
 // The version people see in Settings. sw.js has the same number; a test checks that they match.
-export const VERSION = '1.4';
+export const VERSION = '1.5';
 
 // The shared register (README: "Switch on the shared register"). None of these three is a secret: the database's rules
 // decide who may read or write. While one is empty the app works on one device and hides everything about sharing.
